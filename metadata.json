@@ -1,0 +1,6 @@
+{
+  "name": "VNX Soccer",
+  "description": "Ultimate 2D top-down tactical football game with real-time physics, Stickman Soccer visuals, tactical AI, and Player & Manager Career modes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
