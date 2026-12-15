@@ -1,6 +1,5 @@
 *.iml
 .gradle
-.kotlin
 /local.properties
 /.idea/caches
 /.idea/libraries
@@ -10,18 +9,18 @@
 /.idea/assetWizardSettings.xml
 .DS_Store
 /build
-build/
-/app/build/
-.build-outputs/
-*.apk
-*.aab
-*.ap_
 /captures
 .externalNativeBuild
 .cxx
 local.properties
+
+# App specific
+app/build/
+*.apk
+*.aab
+*.keystore
+!debug.keystore
+
+# Secrets
 .env
-debug.keystore
-.android-preview/
-.aistudio/
-public/assets/aistudio/
+*.jks
