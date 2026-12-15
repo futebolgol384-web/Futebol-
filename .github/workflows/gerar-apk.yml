@@ -1,0 +1,27 @@
+name: Build VNX Soccer APK
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Prepare keystore & permissions
+        run: |
+          chmod +x gradlew
+          base64 -d debug.keystore.base64 > debug.keystore
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: vnx-soccer-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
