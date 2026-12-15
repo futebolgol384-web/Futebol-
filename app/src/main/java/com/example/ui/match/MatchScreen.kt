@@ -1,10 +1,12 @@
 package com.example.ui.match
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,14 +23,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.audio.VnxAudioEngine
 import com.example.engine.*
 import com.example.model.*
 import com.example.ui.theme.*
@@ -38,15 +42,37 @@ fun MatchScreen(
     controller: MatchSimulationController,
     controlSettings: ControlSettings,
     showMinimap: Boolean,
+    audioEngine: VnxAudioEngine? = null,
     onExitMatch: (MatchSnapshot) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val pauseIconBitmap = remember {
+        try {
+            context.assets.open("stickman2014/ui/HudButtonPause-hd.png").use {
+                BitmapFactory.decodeStream(it)?.asImageBitmap()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+    val replayIconBitmap = remember {
+        try {
+            context.assets.open("stickman2014/ui/HudButtonReplay-hd.png").use {
+                BitmapFactory.decodeStream(it)?.asImageBitmap()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     var snapshot by remember(controller) { mutableStateOf(controller.step(0f, InputState())) }
     var inputState by remember { mutableStateOf(InputState()) }
     var isPaused by remember { mutableStateOf(false) }
     var showTacticsSubDialog by remember { mutableStateOf(false) }
 
     BackHandler {
+        audioEngine?.playCue(SoundCue.CLICK)
         isPaused = !isPaused
     }
 
@@ -58,7 +84,11 @@ fun MatchScreen(
             withFrameNanos { frameNs ->
                 val dt = if (lastFrameNs == 0L) 0.016f else ((frameNs - lastFrameNs) / 1_000_000_000f)
                 lastFrameNs = frameNs
-                snapshot = controller.step(dt, inputState)
+                val nextSnap = controller.step(dt, inputState)
+                snapshot = nextSnap
+                nextSnap.soundCues.forEach { cue ->
+                    audioEngine?.playCue(cue)
+                }
                 // Clear one-shot triggers after controller consumes them
                 if (inputState.passAction != null || inputState.shootAction != null ||
                     inputState.throughAction != null || inputState.crossAction != null ||
@@ -126,29 +156,64 @@ fun MatchScreen(
                     )
                 }
                 IconButton(
-                    onClick = { isPaused = true },
+                    onClick = {
+                        audioEngine?.playCue(SoundCue.CLICK)
+                        isPaused = true
+                    },
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(
-                            androidx.compose.ui.graphics.Brush.verticalGradient(
-                                listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8))
-                            )
+                        .then(
+                            if (pauseIconBitmap == null) {
+                                Modifier
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                                            listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8))
+                                        )
+                                    )
+                                    .border(1.5.dp, Color.White, CircleShape)
+                            } else Modifier
                         )
-                        .border(1.5.dp, Color.White, CircleShape)
                         .testTag("pause_match_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Pause,
-                        contentDescription = "Pausar partida",
-                        tint = Color(0xFF0F172A)
-                    )
+                    if (pauseIconBitmap != null) {
+                        Image(
+                            bitmap = pauseIconBitmap,
+                            contentDescription = "Pausar partida",
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Pause,
+                            contentDescription = "Pausar partida",
+                            tint = Color(0xFF0F172A)
+                        )
+                    }
                 }
             }
         }
 
-        // 4. Penalty Shootout Pip Bar (when active)
-        if (snapshot.phase == MatchPhase.PENALTY_SHOOTOUT) {
+        // 4. Training Mode Controls OR Penalty Shootout Pip Bar
+        if (snapshot.pitchConfig.mode == MatchMode.TRAINING && !isPaused) {
+            TrainingHudBar(
+                activeDrill = snapshot.trainingDrill,
+                goalsCount = snapshot.stats.homeGoals,
+                onSelectDrill = { drill ->
+                    audioEngine?.playCue(SoundCue.CLICK)
+                    controller.setTrainingDrill(drill)
+                    snapshot = controller.step(0f, InputState())
+                },
+                onResetBall = {
+                    audioEngine?.playCue(SoundCue.WHISTLE)
+                    controller.resetTrainingBall()
+                    snapshot = controller.step(0f, InputState())
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 6.dp)
+            )
+        } else if (snapshot.phase == MatchPhase.PENALTY_SHOOTOUT) {
             ShootoutHudBar(
                 snapshot = snapshot,
                 modifier = Modifier
@@ -188,11 +253,23 @@ fun MatchScreen(
                     )
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
-                Text(
-                    text = if (isReplay) "REPLAY DO GOL • 0.5x" else (snapshot.phaseBanner ?: ""),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = if (isGoal) StadiumObsidian else Color.White
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isReplay && replayIconBitmap != null) {
+                        Image(
+                            bitmap = replayIconBitmap,
+                            contentDescription = "Replay do gol",
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Text(
+                        text = if (isReplay) "REPLAY DO GOL • 0.5x" else (snapshot.phaseBanner ?: ""),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = if (isGoal) StadiumObsidian else Color.White
+                    )
+                }
             }
         }
 
@@ -327,19 +404,75 @@ private fun TacticalMinimap(snapshot: MatchSnapshot, modifier: Modifier = Modifi
         drawLine(Color(0x66FFFFFF), Offset(w / 2f, 0f), Offset(w / 2f, h), strokeWidth = 1f)
         drawCircle(Color(0x66FFFFFF), radius = h * 0.16f, center = Offset(w / 2f, h / 2f), style = Stroke(1f))
 
+        val pitchLen = snapshot.pitchConfig.pitchLength.coerceAtLeast(1f)
+        val pitchWid = snapshot.pitchConfig.pitchWidth.coerceAtLeast(1f)
         for (p in snapshot.players) {
             if (p.isSentOff) continue
-            val nx = (p.x / PitchConstants.PITCH_LENGTH) + 0.5f
-            val ny = (p.y / PitchConstants.PITCH_WIDTH) + 0.5f
+            val nx = ((p.x / pitchLen) + 0.5f).coerceIn(0f, 1f)
+            val ny = ((p.y / pitchWid) + 0.5f).coerceIn(0f, 1f)
             val color = if (p.id == snapshot.controlledPlayerId) ElectricLime
             else if (p.side == TeamSide.HOME) snapshot.homeKitUsed.primaryColor
             else snapshot.awayKitUsed.primaryColor
             drawCircle(color, radius = 2.6f, center = Offset(nx * w, ny * h))
         }
 
-        val bx = ((snapshot.ball.x / PitchConstants.PITCH_LENGTH) + 0.5f) * w
-        val by = ((snapshot.ball.y / PitchConstants.PITCH_WIDTH) + 0.5f) * h
+        val bx = (((snapshot.ball.x / pitchLen) + 0.5f) * w).coerceIn(0f, w)
+        val by = (((snapshot.ball.y / pitchWid) + 0.5f) * h).coerceIn(0f, h)
         drawCircle(Color.White, radius = 3.2f, center = Offset(bx, by))
+    }
+}
+
+@Composable
+private fun TrainingHudBar(
+    activeDrill: TrainingDrill,
+    goalsCount: Int,
+    onSelectDrill: (TrainingDrill) -> Unit,
+    onResetBall: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xD90B132B))
+            .border(1.dp, ElectricLime.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        val shortLabels = mapOf(
+            TrainingDrill.FREE_ATTACK to "Ataque",
+            TrainingDrill.FREE_KICK_DRILL to "Falta",
+            TrainingDrill.PENALTY_DRILL to "Pênalti"
+        )
+        TrainingDrill.entries.forEach { drill ->
+            val selected = activeDrill == drill
+            Surface(
+                onClick = { onSelectDrill(drill) },
+                color = if (selected) ElectricLime else StadiumElevated,
+                contentColor = if (selected) StadiumObsidian else Color.White,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .heightIn(min = 36.dp)
+                    .testTag("training_drill_${drill.name.lowercase()}")
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Text(shortLabels[drill] ?: drill.label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Button(
+            onClick = onResetBall,
+            colors = ButtonDefaults.buttonColors(containerColor = BroadcastCyan, contentColor = StadiumObsidian),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier
+                .heightIn(min = 36.dp)
+                .testTag("training_reset_ball_btn")
+        ) {
+            Icon(Icons.Filled.Refresh, contentDescription = "Repor bola", modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("REPOR", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Text("Gols: $goalsCount", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BroadcastGold)
     }
 }
 

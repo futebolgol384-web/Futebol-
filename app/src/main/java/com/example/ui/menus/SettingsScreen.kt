@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.example.model.ControlMode
 import com.example.model.ControlSettings
 import com.example.model.Difficulty
 import com.example.model.MatchSettings
@@ -119,6 +120,17 @@ fun SettingsScreen(
                     }
                 }
 
+                Text("Modo de Controle (Stickman 2014): ${controlSettings.controlMode.label}", color = Color.White)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ControlMode.entries) { mode ->
+                        FilterChip(
+                            selected = controlSettings.controlMode == mode,
+                            onClick = { onUpdateControls(controlSettings.copy(controlMode = mode)) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+
                 Text("Tamanho do Analógico: ${(controlSettings.analogScale * 100).toInt()}%", color = Color.White)
                 Slider(
                     value = controlSettings.analogScale,
@@ -165,6 +177,49 @@ fun SettingsScreen(
                         onCheckedChange = { onUpdateMatch(matchSettings.copy(autoSwitchOnAirBalls = it)) }
                     )
                 }
+            }
+
+            // Audio & Ambience Section
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(StadiumCard)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("ÁUDIO & TORCIDA (2014)", style = MaterialTheme.typography.titleMedium, color = BroadcastGold)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Efeitos sonoros (chute, apito, rede)", color = Color.White)
+                    Switch(
+                        checked = matchSettings.soundEnabled,
+                        onCheckedChange = { onUpdateMatch(matchSettings.copy(soundEnabled = it)) }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Música de menu & torcida no estádio", color = Color.White)
+                    Switch(
+                        checked = matchSettings.musicEnabled,
+                        onCheckedChange = { onUpdateMatch(matchSettings.copy(musicEnabled = it)) }
+                    )
+                }
+
+                Text("Volume geral: ${(matchSettings.sfxVolume * 100).toInt()}%", color = Color.White)
+                Slider(
+                    value = matchSettings.sfxVolume,
+                    onValueChange = { onUpdateMatch(matchSettings.copy(sfxVolume = it)) },
+                    valueRange = 0f..1f
+                )
             }
         }
     }

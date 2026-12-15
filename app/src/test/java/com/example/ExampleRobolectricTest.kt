@@ -84,4 +84,25 @@ class ExampleRobolectricTest {
       db.close()
     }
   }
+
+  @Test
+  fun `extracted stickman 2014 audio fields and ui assets are bundled in apk`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val audioFiles = context.assets.list("stickman2014/audio")?.toSet() ?: emptySet()
+    val fieldFiles = context.assets.list("stickman2014/fields")?.toSet() ?: emptySet()
+    val uiFiles = context.assets.list("stickman2014/ui")?.toSet() ?: emptySet()
+
+    assertEquals(16, audioFiles.size)
+    assertTrue(audioFiles.contains("Kick.ogg"))
+    assertTrue(audioFiles.contains("CrowdGoal.ogg"))
+    assertTrue(audioFiles.contains("soundtrack.ogg"))
+
+    assertEquals(14, fieldFiles.size)
+    assertTrue(fieldFiles.contains("Field1L-hd.jpg"))
+    assertTrue(fieldFiles.contains("FieldBeachL-hd.jpg"))
+    assertTrue(fieldFiles.contains("FieldStreetR-hd.jpg"))
+
+    assertTrue(uiFiles.contains("MenuStart-hd.jpg"))
+    assertTrue(uiFiles.contains("HudButtonPause-hd.png"))
+  }
 }

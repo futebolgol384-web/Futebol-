@@ -8,14 +8,18 @@ enum class KickType {
     PASS, THROUGH_BALL, CROSS, LOW_CROSS, SHOT, CHIP_SHOT, LOW_DRIVEN_SHOT, VOLLEY, CLEARANCE, HEADER
 }
 
-class PhysicsEngine(private val random: Random = Random.Default) {
+class PhysicsEngine(
+    private val random: Random = Random.Default,
+    private val pitchConfig: PitchConfig = PitchConfig()
+) {
 
     fun stepPlayerMovement(
         player: SimPlayer,
         desiredDirX: Float,
         desiredDirY: Float,
         wantsSprint: Boolean,
-        dt: Float
+        dt: Float,
+        unlimitedStamina: Boolean = false
     ) {
         if (player.isSentOff) {
             player.vx = 0f
@@ -43,8 +47,8 @@ class PhysicsEngine(private val random: Random = Random.Default) {
             val friction = exp(-4.8f * dt)
             player.vx *= friction
             player.vy *= friction
-            player.x = (player.x + player.vx * dt).coerceIn(-PitchConstants.HALF_LENGTH - 2.5f, PitchConstants.HALF_LENGTH + 2.5f)
-            player.y = (player.y + player.vy * dt).coerceIn(-PitchConstants.HALF_WIDTH - 2.5f, PitchConstants.HALF_WIDTH + 2.5f)
+            player.x = (player.x + player.vx * dt).coerceIn(-pitchConfig.halfLength - 2.2f, pitchConfig.halfLength + 2.2f)
+            player.y = (player.y + player.vy * dt).coerceIn(-pitchConfig.halfWidth - 2.2f, pitchConfig.halfWidth + 2.2f)
             return
         }
 
@@ -59,7 +63,7 @@ class PhysicsEngine(private val random: Random = Random.Default) {
 
         val baseWalkSpeed = 4.6f + paceNorm * 1.4f
         val maxSprintSpeed = 7.4f + paceNorm * 2.15f
-        val canSprint = wantsSprint && player.stamina > 6f && inputStrength > 0.25f
+        val canSprint = wantsSprint && (unlimitedStamina || player.stamina > 6f) && inputStrength > 0.25f
 
         val staminaFactor = 0.72f + 0.28f * (player.stamina / 100f)
         val dribblePenalty = if (player.animState == AnimationState.KICK) 0.85f else 1.0f
@@ -67,7 +71,9 @@ class PhysicsEngine(private val random: Random = Random.Default) {
         val targetMaxSpeed = (if (canSprint) maxSprintSpeed else baseWalkSpeed) * staminaFactor * dribblePenalty * skillBoost * inputStrength
 
         // Stamina update
-        if (canSprint) {
+        if (unlimitedStamina) {
+            player.stamina = 100f
+        } else if (canSprint) {
             val drainRate = 11.5f - staminaNorm * 4.5f
             player.stamina = (player.stamina - drainRate * dt).coerceAtLeast(0f)
         } else {
@@ -86,8 +92,10 @@ class PhysicsEngine(private val random: Random = Random.Default) {
         player.vx += (desiredVx - player.vx) * blend
         player.vy += (desiredVy - player.vy) * blend
 
-        player.x = (player.x + player.vx * dt).coerceIn(-PitchConstants.HALF_LENGTH - 2.2f, PitchConstants.HALF_LENGTH + 2.2f)
-        player.y = (player.y + player.vy * dt).coerceIn(-PitchConstants.HALF_WIDTH - 2.2f, PitchConstants.HALF_WIDTH + 2.2f)
+        val maxBoundX = if (pitchConfig.hasPerimeterWalls) pitchConfig.halfLength - 0.5f else pitchConfig.halfLength + 2.2f
+        val maxBoundY = if (pitchConfig.hasPerimeterWalls) pitchConfig.halfWidth - 0.5f else pitchConfig.halfWidth + 2.2f
+        player.x = (player.x + player.vx * dt).coerceIn(-maxBoundX, maxBoundX)
+        player.y = (player.y + player.vy * dt).coerceIn(-maxBoundY, maxBoundY)
 
         val speed = hypot(player.vx, player.vy)
         if (speed > 0.35f) {
@@ -148,10 +156,14 @@ class PhysicsEngine(private val random: Random = Random.Default) {
         }
     }
 
-    fun stepBallPhysics(ball: SimBall, dt: Float): GoalPostCollision? {
+    fun stepBallPhysics(ball: SimBall, dt: Float): BallStepResult {
         if (ball.netRippleTimer > 0f) {
             ball.netRippleTimer = (ball.netRippleTimer - dt).coerceAtLeast(0f)
         }
+
+        var groundBounced = false
+        var fenceHit = false
+        var postCollision: GoalPostCollision? = null
 
         // Magnus curve force perpendicular to velocity when airborne or struck hard
         val horizSpeed = hypot(ball.vx, ball.vy)
@@ -178,8 +190,9 @@ class PhysicsEngine(private val random: Random = Random.Default) {
             if (ball.z <= 0f) {
                 ball.z = 0f
                 if (abs(ball.vz) > 1.3f) {
-                    ball.vz = -ball.vz * PitchConstants.BOUNCE_RESTITUTION
-                    // Grass spin bite on bounce
+                    if (abs(ball.vz) > 2.4f) groundBounced = true
+                    ball.vz = -ball.vz * pitchConfig.bounceRestitution
+                    // Surface spin bite on bounce
                     ball.vx *= 0.90f
                     ball.vy *= 0.90f
                 } else {
@@ -189,7 +202,7 @@ class PhysicsEngine(private val random: Random = Random.Default) {
         } else {
             ball.z = 0f
             ball.vz = 0f
-            val grassDrag = exp(-PitchConstants.GRASS_FRICTION_PER_SEC * dt)
+            val grassDrag = exp(-pitchConfig.surfaceFriction * dt)
             ball.vx *= grassDrag
             ball.vy *= grassDrag
             if (hypot(ball.vx, ball.vy) < 0.08f) {
@@ -200,16 +213,51 @@ class PhysicsEngine(private val random: Random = Random.Default) {
 
         ball.rollAngle += horizSpeed * dt * 2.4f
 
-        // Goalpost collisions (4 posts at x = +-HALF_LENGTH, y = +-HALF_GOAL_WIDTH)
+        // Street Soccer cage wall collisions (touchlines & non-goal endlines bounce back)
+        if (pitchConfig.hasPerimeterWalls) {
+            val wallY = pitchConfig.halfWidth - PitchConstants.BALL_PHYSICS_RADIUS
+            if (ball.y > wallY) {
+                ball.y = wallY
+                if (ball.vy > 0f) {
+                    ball.vy = -ball.vy * 0.78f
+                    fenceHit = true
+                }
+            } else if (ball.y < -wallY) {
+                ball.y = -wallY
+                if (ball.vy < 0f) {
+                    ball.vy = -ball.vy * 0.78f
+                    fenceHit = true
+                }
+            }
+
+            if (abs(ball.y) >= pitchConfig.halfGoalWidth || ball.z >= pitchConfig.goalHeight) {
+                val wallX = pitchConfig.halfLength - PitchConstants.BALL_PHYSICS_RADIUS
+                if (ball.x > wallX) {
+                    ball.x = wallX
+                    if (ball.vx > 0f) {
+                        ball.vx = -ball.vx * 0.78f
+                        fenceHit = true
+                    }
+                } else if (ball.x < -wallX) {
+                    ball.x = -wallX
+                    if (ball.vx < 0f) {
+                        ball.vx = -ball.vx * 0.78f
+                        fenceHit = true
+                    }
+                }
+            }
+        }
+
+        // Goalpost collisions (4 posts at x = +-halfLength, y = +-halfGoalWidth)
         val postPositions = arrayOf(
-            -PitchConstants.HALF_LENGTH to -PitchConstants.HALF_GOAL_WIDTH,
-            -PitchConstants.HALF_LENGTH to PitchConstants.HALF_GOAL_WIDTH,
-            PitchConstants.HALF_LENGTH to -PitchConstants.HALF_GOAL_WIDTH,
-            PitchConstants.HALF_LENGTH to PitchConstants.HALF_GOAL_WIDTH
+            -pitchConfig.halfLength to -pitchConfig.halfGoalWidth,
+            -pitchConfig.halfLength to pitchConfig.halfGoalWidth,
+            pitchConfig.halfLength to -pitchConfig.halfGoalWidth,
+            pitchConfig.halfLength to pitchConfig.halfGoalWidth
         )
         val postHitDist = PitchConstants.POST_RADIUS + PitchConstants.BALL_PHYSICS_RADIUS
         for ((px, py) in postPositions) {
-            if (ball.z <= PitchConstants.GOAL_HEIGHT + PitchConstants.BALL_PHYSICS_RADIUS) {
+            if (ball.z <= pitchConfig.goalHeight + PitchConstants.BALL_PHYSICS_RADIUS) {
                 val dx = ball.x - px
                 val dy = ball.y - py
                 val d = hypot(dx, dy)
@@ -223,33 +271,37 @@ class PhysicsEngine(private val random: Random = Random.Default) {
                         ball.vx -= 1.72f * vn * nx
                         ball.vy -= 1.72f * vn * ny
                     }
-                    return GoalPostCollision(px, py)
+                    postCollision = GoalPostCollision(px, py)
+                    break
                 }
             }
         }
 
         // Crossbar collision
-        if (abs(ball.y) < PitchConstants.HALF_GOAL_WIDTH &&
-            abs(ball.z - PitchConstants.GOAL_HEIGHT) < postHitDist &&
-            abs(abs(ball.x) - PitchConstants.HALF_LENGTH) < postHitDist
+        if (abs(ball.y) < pitchConfig.halfGoalWidth &&
+            abs(ball.z - pitchConfig.goalHeight) < postHitDist &&
+            abs(abs(ball.x) - pitchConfig.halfLength) < postHitDist
         ) {
             val sideSign = if (ball.x > 0f) 1f else -1f
             ball.vx = -abs(ball.vx) * sideSign * 0.65f
             ball.vz = -ball.vz * 0.65f
+            if (postCollision == null) {
+                postCollision = GoalPostCollision(sideSign * pitchConfig.halfLength, ball.y)
+            }
         }
 
         // Inside goal net damping (prevent ball flying out back of net)
-        if (abs(ball.y) < PitchConstants.HALF_GOAL_WIDTH && ball.z < PitchConstants.GOAL_HEIGHT) {
-            if (ball.x > PitchConstants.HALF_LENGTH) {
-                if (ball.x > PitchConstants.HALF_LENGTH + PitchConstants.GOAL_DEPTH - 0.3f) {
-                    ball.x = PitchConstants.HALF_LENGTH + PitchConstants.GOAL_DEPTH - 0.3f
+        if (abs(ball.y) < pitchConfig.halfGoalWidth && ball.z < pitchConfig.goalHeight) {
+            if (ball.x > pitchConfig.halfLength) {
+                if (ball.x > pitchConfig.halfLength + pitchConfig.goalDepth - 0.3f) {
+                    ball.x = pitchConfig.halfLength + pitchConfig.goalDepth - 0.3f
                     ball.vx = -abs(ball.vx) * 0.25f
                 }
                 ball.vx *= exp(-4.5f * dt)
                 ball.vy *= exp(-4.5f * dt)
-            } else if (ball.x < -PitchConstants.HALF_LENGTH) {
-                if (ball.x < -PitchConstants.HALF_LENGTH - PitchConstants.GOAL_DEPTH + 0.3f) {
-                    ball.x = -PitchConstants.HALF_LENGTH - PitchConstants.GOAL_DEPTH + 0.3f
+            } else if (ball.x < -pitchConfig.halfLength) {
+                if (ball.x < -pitchConfig.halfLength - pitchConfig.goalDepth + 0.3f) {
+                    ball.x = -pitchConfig.halfLength - pitchConfig.goalDepth + 0.3f
                     ball.vx = abs(ball.vx) * 0.25f
                 }
                 ball.vx *= exp(-4.5f * dt)
@@ -257,7 +309,11 @@ class PhysicsEngine(private val random: Random = Random.Default) {
             }
         }
 
-        return null
+        return BallStepResult(
+            postHit = postCollision,
+            groundBounced = groundBounced,
+            fenceHit = fenceHit
+        )
     }
 
     /**
@@ -527,11 +583,11 @@ class PhysicsEngine(private val random: Random = Random.Default) {
     }
 
     private fun isInsideOwnBox(p: SimPlayer): Boolean {
-        val inY = abs(p.y) <= PitchConstants.HALF_PENALTY_AREA_WIDTH
+        val inY = abs(p.y) <= pitchConfig.halfPenaltyAreaWidth
         return if (p.side == TeamSide.HOME) {
-            inY && p.x <= -PitchConstants.HALF_LENGTH + PitchConstants.PENALTY_AREA_LENGTH
+            inY && p.x <= -pitchConfig.halfLength + pitchConfig.penaltyAreaLength
         } else {
-            inY && p.x >= PitchConstants.HALF_LENGTH - PitchConstants.PENALTY_AREA_LENGTH
+            inY && p.x >= pitchConfig.halfLength - pitchConfig.penaltyAreaLength
         }
     }
 
@@ -544,3 +600,9 @@ class PhysicsEngine(private val random: Random = Random.Default) {
 }
 
 data class GoalPostCollision(val postX: Float, val postY: Float)
+
+data class BallStepResult(
+    val postHit: GoalPostCollision? = null,
+    val groundBounced: Boolean = false,
+    val fenceHit: Boolean = false
+)

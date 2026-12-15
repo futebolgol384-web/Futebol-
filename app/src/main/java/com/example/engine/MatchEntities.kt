@@ -6,7 +6,7 @@ import com.example.model.PositionRole
 enum class TeamSide { HOME, AWAY }
 
 enum class AnimationState {
-    IDLE, RUN, SPRINT, KICK, PASS, SLIDE_TACKLE, CELEBRATE, GK_DIVE, STUMBLE
+    IDLE, RUN, SPRINT, KICK, PASS, SLIDE_TACKLE, CELEBRATE, GK_DIVE, STUMBLE, THROW_IN
 }
 
 enum class AiState {

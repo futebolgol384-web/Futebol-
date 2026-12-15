@@ -25,11 +25,13 @@ enum class AppScreen {
     IN_MATCH
 }
 
-enum class CupCompetitionType(val title: String, val subtitle: String) {
-    CHAMPIONS_CROWN("Champions Crown", "Elite Europeia — Mata-Mata"),
-    LIBERTADORES_VNX("Copa Libertadores VNX", "Glória Sul-Americana"),
-    MUNDIAL_VNX("Mundial de Clubes VNX", "Campeões Continentais"),
-    COPA_SELECOES("Copa das Seleções VNX", "Torneio Internacional")
+enum class CupCompetitionType(val title: String, val subtitle: String, val teamCount: Int) {
+    CHAMPIONS_CROWN("Champions Crown", "Elite Europeia • 8 Equipes", 8),
+    LIBERTADORES_VNX("Copa Libertadores VNX", "Glória Sul-Americana • 8 Equipes", 8),
+    TOP_16_KNOCKOUT("Top 16 Knockout", "Mata-Mata Mundial • 16 Equipes", 16),
+    COPA_SELECOES("Copa das Seleções VNX", "Seleções Mundiais • 16 Equipes", 16),
+    DJINNWORKS_CUP("Copa Clássica 2014", "Torneio Misto • 8 Equipes", 8),
+    MUNDIAL_VNX("Mundial de Clubes VNX", "Campeões Continentais • 4 Equipes", 4)
 }
 
 data class CupBracketMatch(
@@ -50,7 +52,17 @@ data class ActiveCupTournament(
     val championClub: Club? = null
 )
 
-enum class ActiveMatchSource { QUICK, PLAYER_CAREER, MANAGER_CAREER, CUP_TOURNAMENT }
+data class ActiveLeagueSeason(
+    val leagueId: String,
+    val leagueName: String,
+    val userClubId: String,
+    val currentRound: Int = 1,
+    val fixtures: List<LeagueFixture>,
+    val standings: List<StandingRow>,
+    val championClub: Club? = null
+)
+
+enum class ActiveMatchSource { QUICK, TRAINING, PLAYER_CAREER, MANAGER_CAREER, CUP_TOURNAMENT, LEAGUE_SEASON }
 
 data class VnxUiState(
     val screen: AppScreen = AppScreen.MAIN_MENU,
@@ -58,11 +70,16 @@ data class VnxUiState(
     val playerCareer: PlayerCareerState? = null,
     val managerCareer: ManagerCareerState? = null,
     val activeCup: ActiveCupTournament? = null,
+    val activeLeague: ActiveLeagueSeason? = null,
     val controlSettings: ControlSettings = ControlSettings(),
     val matchSettings: MatchSettings = MatchSettings(),
     val activeController: MatchSimulationController? = null,
     val activeMatchSource: ActiveMatchSource = ActiveMatchSource.QUICK,
     val activeCupMatchId: String? = null,
+    val preselectedQuickMode: MatchMode = MatchMode.STANDARD,
+    val goldTrophies: Int = 0,
+    val silverTrophies: Int = 0,
+    val bronzeTrophies: Int = 0,
     val isLoaded: Boolean = false
 )
 
@@ -112,6 +129,10 @@ class VnxViewModel(application: Application) : AndroidViewModel(application) {
         persist()
     }
 
+    fun openQuickMatchSetup(initialMode: MatchMode = MatchMode.STANDARD) {
+        _uiState.update { it.copy(preselectedQuickMode = initialMode, screen = AppScreen.QUICK_MATCH_SETUP) }
+    }
+
     fun startQuickMatch(
         homeClub: Club,
         awayClub: Club,
@@ -121,7 +142,8 @@ class VnxViewModel(application: Application) : AndroidViewModel(application) {
         formation: Formation,
         mentality: TacticalMentality,
         tactics: TeamTactics = homeClub.tactics,
-        isKnockout: Boolean
+        isKnockout: Boolean,
+        pitchConfig: PitchConfig = PitchConfig.standard(selectedStadium.surface)
     ) {
         val updatedHome = homeClub.copy(
             formation = formation,
@@ -139,7 +161,9 @@ class VnxViewModel(application: Application) : AndroidViewModel(application) {
             awayKitUsed = awayKit,
             matchSettings = _uiState.value.matchSettings,
             humanSide = TeamSide.HOME,
-            isKnockout = isKnockout
+            isKnockout = isKnockout,
+            pitchConfig = pitchConfig,
+            controlMode = _uiState.value.controlSettings.controlMode
         )
         _uiState.update {
             it.copy(
@@ -150,31 +174,233 @@ class VnxViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startTrainingMode(surface: PitchSurface = PitchSurface.FIELD_4) {
+        val all = _uiState.value.clubs
+        val home = all.firstOrNull { !it.isNationalTeam } ?: all.first()
+        val away = all.getOrElse(1) { home }
+        val controller = MatchSimulationController(
+            homeClub = home,
+            awayClub = away,
+            homeKitUsed = home.homeKit,
+            awayKitUsed = away.awayKit,
+            matchSettings = _uiState.value.matchSettings,
+            humanSide = TeamSide.HOME,
+            isKnockout = false,
+            pitchConfig = PitchConfig.training(surface),
+            controlMode = _uiState.value.controlSettings.controlMode
+        )
+        _uiState.update {
+            it.copy(
+                activeController = controller,
+                activeMatchSource = ActiveMatchSource.TRAINING,
+                screen = AppScreen.IN_MATCH
+            )
+        }
+    }
+
+    fun startBeachQuickMatch() {
+        val all = _uiState.value.clubs
+        val home = all.find { it.id == "nat_bra" } ?: all.first()
+        val away = all.find { it.id == "nat_esp" } ?: all.getOrElse(1) { home }
+        startQuickMatch(
+            homeClub = home,
+            awayClub = away,
+            useAwayKitForHome = false,
+            useAwayKitForAway = false,
+            selectedStadium = home.stadium.copy(name = "Arena Copacabana", surface = PitchSurface.BEACH),
+            formation = home.formation,
+            mentality = TacticalMentality.ATTACKING,
+            tactics = home.tactics,
+            isKnockout = false,
+            pitchConfig = PitchConfig.beach()
+        )
+    }
+
+    fun startStreetQuickMatch() {
+        val all = _uiState.value.clubs
+        val home = all.find { it.id == "br_gua" } ?: all.first()
+        val away = all.find { it.id == "es_rma" } ?: all.getOrElse(1) { home }
+        startQuickMatch(
+            homeClub = home,
+            awayClub = away,
+            useAwayKitForHome = false,
+            useAwayKitForAway = true,
+            selectedStadium = home.stadium.copy(name = "Quadra Urban Street", surface = PitchSurface.STREET),
+            formation = home.formation,
+            mentality = TacticalMentality.ATTACKING,
+            tactics = home.tactics,
+            isKnockout = false,
+            pitchConfig = PitchConfig.street()
+        )
+    }
+
+    fun startShootoutQuickMatch() {
+        val all = _uiState.value.clubs
+        val home = all.find { it.id == "nat_bra" } ?: all.first()
+        val away = all.find { it.id == "nat_arg" } ?: all.getOrElse(1) { home }
+        startQuickMatch(
+            homeClub = home,
+            awayClub = away,
+            useAwayKitForHome = false,
+            useAwayKitForAway = false,
+            selectedStadium = home.stadium,
+            formation = home.formation,
+            mentality = TacticalMentality.BALANCED,
+            tactics = home.tactics,
+            isKnockout = true,
+            pitchConfig = PitchConfig.shootout(home.stadium.surface)
+        )
+    }
+
+    fun startGoldenGoalQuickMatch() {
+        val all = _uiState.value.clubs
+        val home = all.find { it.id == "es_rma" } ?: all.first()
+        val away = all.find { it.id == "en_mci" } ?: all.getOrElse(1) { home }
+        startQuickMatch(
+            homeClub = home,
+            awayClub = away,
+            useAwayKitForHome = false,
+            useAwayKitForAway = false,
+            selectedStadium = home.stadium,
+            formation = home.formation,
+            mentality = TacticalMentality.ATTACKING,
+            tactics = home.tactics,
+            isKnockout = false,
+            pitchConfig = PitchConfig.goldenGoal(home.stadium.surface)
+        )
+    }
+
+    // --- INDEPENDENT LEAGUE CHAMPIONSHIP (CAMPEONATOS) ---
+    fun startLeagueSeason(leagueId: String, leagueName: String, userClub: Club, isLongSeason: Boolean = false) {
+        val allClubs = _uiState.value.clubs
+        val leagueClubs = if (leagueId == "liga_mundial") {
+            val topPool = allClubs.filter { !it.isNationalTeam && it.id != userClub.id }
+                .sortedByDescending { it.overallRating }
+                .take(15)
+            listOf(userClub) + topPool
+        } else {
+            allClubs.filter { it.leagueId == leagueId }
+        }
+        if (leagueClubs.size < 2) return
+        val fixtures = CareerEngine.generateRoundRobinFixtures(leagueClubs, doubleRound = isLongSeason)
+        val standings = CareerEngine.initialStandings(leagueClubs)
+        _uiState.update {
+            it.copy(
+                activeLeague = ActiveLeagueSeason(
+                    leagueId = leagueId,
+                    leagueName = leagueName,
+                    userClubId = userClub.id,
+                    currentRound = 1,
+                    fixtures = fixtures,
+                    standings = standings
+                )
+            )
+        }
+    }
+
+    fun playLeagueNextMatch() {
+        val lg = _uiState.value.activeLeague ?: return
+        val fx = lg.fixtures.firstOrNull {
+            it.round == lg.currentRound && !it.played &&
+                (it.homeClubId == lg.userClubId || it.awayClubId == lg.userClubId)
+        } ?: return
+        val home = _uiState.value.clubs.find { it.id == fx.homeClubId } ?: return
+        val away = _uiState.value.clubs.find { it.id == fx.awayClubId } ?: return
+        val humanSide = if (home.id == lg.userClubId) TeamSide.HOME else TeamSide.AWAY
+        val controller = MatchSimulationController(
+            homeClub = home,
+            awayClub = away,
+            homeKitUsed = home.homeKit,
+            awayKitUsed = away.awayKit,
+            matchSettings = _uiState.value.matchSettings,
+            humanSide = humanSide,
+            isKnockout = false,
+            controlMode = _uiState.value.controlSettings.controlMode
+        )
+        _uiState.update {
+            it.copy(
+                activeController = controller,
+                activeMatchSource = ActiveMatchSource.LEAGUE_SEASON,
+                screen = AppScreen.IN_MATCH
+            )
+        }
+    }
+
+    fun simulateLeagueRound() {
+        val lg = _uiState.value.activeLeague ?: return
+        _uiState.update { st ->
+            st.copy(activeLeague = advanceLeagueSeason(lg, st.clubs, null))
+        }
+    }
+
+    private fun advanceLeagueSeason(
+        lg: ActiveLeagueSeason,
+        clubs: List<Club>,
+        userSnapshot: MatchSnapshot?
+    ): ActiveLeagueSeason {
+        if (lg.championClub != null) return lg
+        var standings = lg.standings
+        val updatedFixtures = lg.fixtures.map { fx ->
+            if (fx.round == lg.currentRound && !fx.played) {
+                val isUserMatch = fx.homeClubId == lg.userClubId || fx.awayClubId == lg.userClubId
+                val (hg, ag) = if (isUserMatch && userSnapshot != null) {
+                    userSnapshot.stats.homeGoals to userSnapshot.stats.awayGoals
+                } else {
+                    val h = clubs.find { it.id == fx.homeClubId }
+                    val a = clubs.find { it.id == fx.awayClubId }
+                    if (h != null && a != null) CareerEngine.simulateAiMatch(h, a) else 1 to 1
+                }
+                standings = CareerEngine.applyResultToStandings(standings, fx.homeClubId, fx.awayClubId, hg, ag)
+                fx.copy(played = true, homeGoals = hg, awayGoals = ag)
+            } else fx
+        }
+        val maxRound = updatedFixtures.maxOfOrNull { it.round } ?: lg.currentRound
+        val allDone = updatedFixtures.all { it.played }
+        val nextRound = if (allDone) lg.currentRound else (lg.currentRound + 1).coerceAtMost(maxRound)
+        val champ = if (allDone) clubs.find { it.id == standings.firstOrNull()?.clubId } else null
+        return lg.copy(
+            currentRound = nextRound,
+            fixtures = updatedFixtures,
+            standings = standings,
+            championClub = champ
+        )
+    }
+
     // --- CUP TOURNAMENTS ---
     fun startCupTournament(type: CupCompetitionType, userClub: Club) {
         val all = _uiState.value.clubs
         val pool = when (type) {
             CupCompetitionType.CHAMPIONS_CROWN -> all.filter { it.leagueId in listOf("premier_albion", "liga_iberica", "calcio_doro") }
             CupCompetitionType.LIBERTADORES_VNX -> all.filter { it.leagueId == "liga_atlantica" }
+            CupCompetitionType.TOP_16_KNOCKOUT -> all.filter { !it.isNationalTeam }
+            CupCompetitionType.COPA_SELECOES -> all.filter { it.isNationalTeam }
+            CupCompetitionType.DJINNWORKS_CUP -> all.filter { !it.isNationalTeam }
             CupCompetitionType.MUNDIAL_VNX -> listOfNotNull(
                 all.find { it.id == "br_gua" },
                 all.find { it.id == "es_rma" },
                 all.find { it.id == "en_mci" },
                 all.find { it.id == "br_rpa" }
             )
-            CupCompetitionType.COPA_SELECOES -> all.filter { it.isNationalTeam }
         }.toMutableList()
 
         if (pool.none { it.id == userClub.id }) {
             pool.add(0, userClub)
         }
-        val participants = (listOf(userClub) + pool.filter { it.id != userClub.id }.shuffled()).take(4)
-        val semis = listOf(
-            CupBracketMatch("sf1", "Semifinal 1", participants[0], participants[1]),
-            CupBracketMatch("sf2", "Semifinal 2", participants[2], participants[3])
-        )
+        val targetCount = type.teamCount.coerceAtMost(pool.size)
+        val participants = (listOf(userClub) + pool.filter { it.id != userClub.id }.shuffled()).take(targetCount)
+        val initialMatches = when (participants.size) {
+            16 -> (0 until 8).map { i ->
+                CupBracketMatch("r16_${i + 1}", "Oitavas ${i + 1}", participants[i * 2], participants[i * 2 + 1])
+            }
+            8 -> (0 until 4).map { i ->
+                CupBracketMatch("qf_${i + 1}", "Quartas ${i + 1}", participants[i * 2], participants[i * 2 + 1])
+            }
+            else -> (0 until (participants.size / 2)).map { i ->
+                CupBracketMatch("sf_${i + 1}", "Semifinal ${i + 1}", participants[i * 2], participants[i * 2 + 1])
+            }
+        }
         _uiState.update {
-            it.copy(activeCup = ActiveCupTournament(type, userClub.id, semis))
+            it.copy(activeCup = ActiveCupTournament(type, userClub.id, initialMatches))
         }
     }
 
@@ -189,10 +415,11 @@ class VnxViewModel(application: Application) : AndroidViewModel(application) {
             homeClub = next.homeClub,
             awayClub = next.awayClub,
             homeKitUsed = next.homeClub.homeKit,
-            awayKitUsed = next.awayClub.homeKit,
+            awayKitUsed = next.awayClub.awayKit,
             matchSettings = _uiState.value.matchSettings,
             humanSide = humanSide,
-            isKnockout = true
+            isKnockout = true,
+            controlMode = _uiState.value.controlSettings.controlMode
         )
         _uiState.update {
             it.copy(
@@ -257,11 +484,12 @@ class VnxViewModel(application: Application) : AndroidViewModel(application) {
             homeClub = home,
             awayClub = away,
             homeKitUsed = home.homeKit,
-            awayKitUsed = away.homeKit,
+            awayKitUsed = away.awayKit,
             matchSettings = _uiState.value.matchSettings,
             humanSide = humanSide,
             isKnockout = false,
-            playerCareerLockId = pc.player.id
+            playerCareerLockId = pc.player.id,
+            controlMode = _uiState.value.controlSettings.controlMode
         )
         _uiState.update {
             it.copy(
@@ -473,10 +701,11 @@ class VnxViewModel(application: Application) : AndroidViewModel(application) {
             homeClub = home,
             awayClub = away,
             homeKitUsed = home.homeKit,
-            awayKitUsed = away.homeKit,
+            awayKitUsed = away.awayKit,
             matchSettings = _uiState.value.matchSettings,
             humanSide = humanSide,
-            isKnockout = false
+            isKnockout = false,
+            controlMode = _uiState.value.controlSettings.controlMode
         )
         _uiState.update {
             it.copy(
@@ -517,7 +746,7 @@ class VnxViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val finishedFull = snapshot.phase == MatchPhase.FULLTIME
         when (state.activeMatchSource) {
-            ActiveMatchSource.QUICK -> {
+            ActiveMatchSource.QUICK, ActiveMatchSource.TRAINING -> {
                 _uiState.update { it.copy(activeController = null, screen = AppScreen.MAIN_MENU) }
             }
             ActiveMatchSource.PLAYER_CAREER -> {
@@ -542,7 +771,55 @@ class VnxViewModel(application: Application) : AndroidViewModel(application) {
                 val updatedCup = if (cup != null && matchId != null && finishedFull) {
                     advanceCupAfterMatch(cup, matchId, snapshot)
                 } else cup
-                _uiState.update { it.copy(activeController = null, activeCup = updatedCup, activeCupMatchId = null, screen = AppScreen.TOURNAMENTS) }
+                val (g, s, b) = when {
+                    cup?.championClub == null && updatedCup?.championClub?.id == updatedCup?.userClubId && updatedCup != null ->
+                        Triple(state.goldTrophies + 1, state.silverTrophies, state.bronzeTrophies)
+                    cup?.championClub == null && updatedCup?.championClub != null -> {
+                        val finalMatch = updatedCup.matches.find { it.id == "final" }
+                        val wasRunnerUp = finalMatch != null && (finalMatch.homeClub.id == updatedCup.userClubId || finalMatch.awayClub.id == updatedCup.userClubId)
+                        if (wasRunnerUp) Triple(state.goldTrophies, state.silverTrophies + 1, state.bronzeTrophies)
+                        else Triple(state.goldTrophies, state.silverTrophies, state.bronzeTrophies)
+                    }
+                    else -> Triple(state.goldTrophies, state.silverTrophies, state.bronzeTrophies)
+                }
+                _uiState.update {
+                    it.copy(
+                        activeController = null,
+                        activeCup = updatedCup,
+                        activeCupMatchId = null,
+                        goldTrophies = g,
+                        silverTrophies = s,
+                        bronzeTrophies = b,
+                        screen = AppScreen.TOURNAMENTS
+                    )
+                }
+            }
+            ActiveMatchSource.LEAGUE_SEASON -> {
+                val lg = state.activeLeague
+                val updatedLg = if (lg != null && finishedFull) {
+                    advanceLeagueSeason(lg, state.clubs, snapshot)
+                } else lg
+                val (g, s, b) = if (lg?.championClub == null && updatedLg?.championClub != null) {
+                    val userRank = updatedLg.standings.indexOfFirst { it.clubId == updatedLg.userClubId }
+                    when (userRank) {
+                        0 -> Triple(state.goldTrophies + 1, state.silverTrophies, state.bronzeTrophies)
+                        1 -> Triple(state.goldTrophies, state.silverTrophies + 1, state.bronzeTrophies)
+                        2 -> Triple(state.goldTrophies, state.silverTrophies, state.bronzeTrophies + 1)
+                        else -> Triple(state.goldTrophies, state.silverTrophies, state.bronzeTrophies)
+                    }
+                } else {
+                    Triple(state.goldTrophies, state.silverTrophies, state.bronzeTrophies)
+                }
+                _uiState.update {
+                    it.copy(
+                        activeController = null,
+                        activeLeague = updatedLg,
+                        goldTrophies = g,
+                        silverTrophies = s,
+                        bronzeTrophies = b,
+                        screen = AppScreen.TOURNAMENTS
+                    )
+                }
             }
         }
     }
@@ -569,14 +846,40 @@ class VnxViewModel(application: Application) : AndroidViewModel(application) {
             } else m
         }.toMutableList()
 
-        // If semifinals both done and no final yet -> create Final!
-        val sf1 = updatedMatches.find { it.id == "sf1" }
-        val sf2 = updatedMatches.find { it.id == "sf2" }
-        val finalMatch = updatedMatches.find { it.id == "final" }
-        if (sf1?.played == true && sf2?.played == true && finalMatch == null) {
-            val w1 = listOf(sf1.homeClub, sf1.awayClub).first { it.id == sf1.winnerId }
-            val w2 = listOf(sf2.homeClub, sf2.awayClub).first { it.id == sf2.winnerId }
-            updatedMatches.add(CupBracketMatch("final", "Grande Final", w1, w2))
+        // Generate next bracket round dynamically: r16_ -> qf_ -> sf_ -> final
+        val hasR16 = updatedMatches.any { it.id.startsWith("r16_") }
+        val hasQf = updatedMatches.any { it.id.startsWith("qf_") }
+        val hasSf = updatedMatches.any { it.id.startsWith("sf_") }
+        val hasFinal = updatedMatches.any { it.id == "final" }
+
+        fun winnersForPrefix(prefix: String): List<Club> =
+            updatedMatches.filter { it.id.startsWith(prefix) && it.played }.mapNotNull { m ->
+                listOf(m.homeClub, m.awayClub).firstOrNull { it.id == m.winnerId }
+            }
+
+        when {
+            hasR16 && !hasQf -> {
+                val r16Winners = winnersForPrefix("r16_")
+                if (r16Winners.size == 8) {
+                    (0 until 4).forEach { i ->
+                        updatedMatches.add(CupBracketMatch("qf_${i + 1}", "Quartas ${i + 1}", r16Winners[i * 2], r16Winners[i * 2 + 1]))
+                    }
+                }
+            }
+            hasQf && !hasSf -> {
+                val qfWinners = winnersForPrefix("qf_")
+                if (qfWinners.size == 4) {
+                    (0 until 2).forEach { i ->
+                        updatedMatches.add(CupBracketMatch("sf_${i + 1}", "Semifinal ${i + 1}", qfWinners[i * 2], qfWinners[i * 2 + 1]))
+                    }
+                }
+            }
+            hasSf && !hasFinal -> {
+                val sfWinners = winnersForPrefix("sf_")
+                if (sfWinners.size == 2) {
+                    updatedMatches.add(CupBracketMatch("final", "Grande Final", sfWinners[0], sfWinners[1]))
+                }
+            }
         }
 
         val finalDone = updatedMatches.find { it.id == "final" && it.played }

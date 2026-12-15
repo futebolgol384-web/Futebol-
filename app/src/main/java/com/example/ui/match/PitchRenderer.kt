@@ -1,8 +1,10 @@
 package com.example.ui.match
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -11,63 +13,136 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.text.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import com.example.engine.*
 import com.example.model.KitDesign
 import com.example.model.KitPattern
+import com.example.model.PitchSurface
 import com.example.model.PositionRole
 import com.example.ui.theme.BroadcastCyan
 import com.example.ui.theme.BroadcastGold
 import com.example.ui.theme.ElectricLime
 import kotlin.math.*
 
+private data class FieldTexturePair(
+    val left: ImageBitmap,
+    val right: ImageBitmap
+)
+
 @Composable
 fun StickmanPitchCanvas(
     snapshot: MatchSnapshot,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val surface = snapshot.pitchConfig.surface
+    val fieldTextures = remember(surface) {
+        try {
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+            }
+            val leftBmp = context.assets.open("stickman2014/fields/${surface.assetPrefix}L-hd.jpg").use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+            val rightBmp = context.assets.open("stickman2014/fields/${surface.assetPrefix}R-hd.jpg").use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+            if (leftBmp != null && rightBmp != null) {
+                FieldTexturePair(leftBmp.asImageBitmap(), rightBmp.asImageBitmap())
+            } else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
         if (w <= 1f || h <= 1f) return@Canvas
 
-        // Landscape-first Stickman Soccer framing (and clean adaptive fit in portrait)
+        val pitch = snapshot.pitchConfig
+        val isCompact = surface.isCompact
         val isLandscape = w >= h
-        val visibleSpanMeters = if (isLandscape) 64f / snapshot.cameraZoom else 56f / snapshot.cameraZoom
-        val scale = (w / visibleSpanMeters).coerceIn(7f, 28f)
+        val baseSpan = when {
+            isCompact && isLandscape -> 52f
+            isCompact -> 46f
+            isLandscape -> 64f
+            else -> 56f
+        }
+        val visibleSpanMeters = baseSpan / snapshot.cameraZoom
+        val desiredScale = (w / visibleSpanMeters).coerceIn(7f, 34f)
 
         val projector = PitchProjector(
             screenCenterX = w * 0.5f,
             screenCenterY = h * (if (isLandscape) 0.50f else 0.44f),
             camX = snapshot.cameraX,
             camY = snapshot.cameraY,
-            scale = scale
+            desiredScale = desiredScale,
+            pitch = pitch,
+            useTextureMapping = fieldTextures != null
         )
 
-        // 1. Outer grass surround
-        drawRect(color = Color(0xFF4C801B))
+        // 1. Outer surround matching surface type
+        val outerColor = when (surface) {
+            PitchSurface.BEACH -> Color(0xFFD2A662)
+            PitchSurface.STREET -> Color(0xFF282C34)
+            else -> Color(0xFF4C801B)
+        }
+        drawRect(color = outerColor)
 
-        // 2. Checkered Stickman Soccer mowed turf & sunlight glow
-        drawCheckeredTurf(projector, snapshot)
+        // 2. Authentic Stickman Soccer 2014 pre-rendered pitch OR fallback procedural pitch
+        if (fieldTextures != null) {
+            val topLeft = projector.texelToScreen(0f, 0f)
+            val midTop = projector.texelToScreen(1680f, 0f)
+            val botRight = projector.texelToScreen(3360f, 1440f)
 
-        // 3. Crisp bright white pitch lines
-        drawPitchLines(projector)
+            val halfW = (midTop.x - topLeft.x).roundToInt().coerceAtLeast(1)
+            val totalH = (botRight.y - topLeft.y).roundToInt().coerceAtLeast(1)
+            val leftX = topLeft.x.roundToInt()
+            val topY = topLeft.y.roundToInt()
 
-        // 4. Depth-sorted Goals, Stickman Players, and Ball
+            drawImage(
+                image = fieldTextures.left,
+                dstOffset = IntOffset(leftX, topY),
+                dstSize = IntSize(halfW, totalH)
+            )
+            drawImage(
+                image = fieldTextures.right,
+                dstOffset = IntOffset(leftX + halfW - 1, topY),
+                dstSize = IntSize(halfW + 1, totalH)
+            )
+        } else {
+            drawProceduralTurf(projector, snapshot)
+            drawPitchLines(projector, pitch)
+        }
+
+        // Street soccer perimeter rebound fence highlight
+        if (pitch.hasPerimeterWalls) {
+            drawStreetCageBorders(projector, pitch)
+        }
+
+        // 3. Depth-sorted Goals, Stickman Players, and Ball
         val depthItems = mutableListOf<Pair<Float, () -> Unit>>()
+        val drawFullGoalFrame = fieldTextures == null || isCompact
 
         depthItems.add(-0.1f to {
             drawGoalStructure(
-                projector,
+                p = projector,
+                pitch = pitch,
                 isLeft = true,
-                netRipple = if (snapshot.ball.netRippleSide == TeamSide.HOME) snapshot.ball.netRippleTimer else 0f
+                netRipple = if (snapshot.ball.netRippleSide == TeamSide.HOME) snapshot.ball.netRippleTimer else 0f,
+                fullFrame = drawFullGoalFrame
             )
         })
         depthItems.add(0.1f to {
             drawGoalStructure(
-                projector,
+                p = projector,
+                pitch = pitch,
                 isLeft = false,
-                netRipple = if (snapshot.ball.netRippleSide == TeamSide.AWAY) snapshot.ball.netRippleTimer else 0f
+                netRipple = if (snapshot.ball.netRippleSide == TeamSide.AWAY) snapshot.ball.netRippleTimer else 0f,
+                fullFrame = drawFullGoalFrame
             )
         })
 
@@ -101,12 +176,12 @@ fun StickmanPitchCanvas(
             drawCall()
         }
 
-        // 5. Subtle stadium edge vignette matching reference screenshot
+        // 4. Subtle stadium vignette
         drawRect(
             brush = Brush.radialGradient(
-                colors = listOf(Color.Transparent, Color(0x400A1405)),
+                colors = listOf(Color.Transparent, Color(0x36081004)),
                 center = Offset(w * 0.5f, h * 0.48f),
-                radius = max(w, h) * 0.78f
+                radius = max(w, h) * 0.80f
             )
         )
     }
@@ -117,36 +192,98 @@ private class PitchProjector(
     private val screenCenterY: Float,
     private val camX: Float,
     private val camY: Float,
-    val scale: Float
+    desiredScale: Float,
+    private val pitch: PitchConfig,
+    private val useTextureMapping: Boolean
 ) {
-    private val ySquash = 0.84f
+    private val isCompact = pitch.surface.isCompact
+    private val centerHalfW = if (isCompact) 600.2f else 979f
+    private val centerYImg = if (isCompact) 663.5f else 661f
+    private val ySpanImg = if (isCompact) 303.6f else 422.5f
+    private val kPersp = if (isCompact) 0.0787f else 0.1038f
+
+    private val pxPerMeterCenter = centerHalfW / pitch.halfLength
+    private val imgScale = desiredScale / pxPerMeterCenter
+    val scale: Float = desiredScale
+
+    private val camTexel: Offset = worldToTexel(camX, camY, 0f)
+
+    private fun worldToTexel(wx: Float, wy: Float, wz: Float): Offset {
+        val nx = wx / pitch.halfLength
+        val ny = wy / pitch.halfWidth
+        val denom = (1f - kPersp * ny).coerceAtLeast(0.55f)
+        val imgX = 1680f + (centerHalfW * nx) / denom
+        val pxPerM = pxPerMeterCenter / denom
+        val imgY = centerYImg + (ySpanImg * ny) / denom - wz * pxPerM * 0.92f
+        return Offset(imgX, imgY)
+    }
+
+    fun texelToScreen(imgX: Float, imgY: Float): Offset =
+        Offset(
+            screenCenterX + (imgX - camTexel.x) * imgScale,
+            screenCenterY + (imgY - camTexel.y) * imgScale
+        )
 
     fun toScreen(wx: Float, wy: Float, wz: Float = 0f): Offset {
+        if (useTextureMapping) {
+            val t = worldToTexel(wx, wy, wz)
+            return texelToScreen(t.x, t.y)
+        }
         val relY = wy - camY
         val perspective = 1f + (relY / 85f).coerceIn(-0.18f, 0.22f)
         val sx = screenCenterX + (wx - camX) * scale * perspective
-        val sy = screenCenterY + relY * scale * ySquash - wz * scale * 0.92f
+        val sy = screenCenterY + relY * scale * 0.84f - wz * scale * 0.92f
         return Offset(sx, sy)
     }
 
     fun groundScale(wy: Float): Float {
+        if (useTextureMapping) {
+            val ny = wy / pitch.halfWidth
+            val denom = (1f - kPersp * ny).coerceAtLeast(0.55f)
+            return (pxPerMeterCenter / denom) * imgScale
+        }
         val relY = wy - camY
         return scale * (1f + (relY / 85f).coerceIn(-0.18f, 0.22f))
     }
 }
 
-private fun DrawScope.drawCheckeredTurf(p: PitchProjector, snapshot: MatchSnapshot) {
-    val stadium = snapshot.homeClub.stadium
-    val lightGrass = Color(stadium.turfTintLightArgb)
-    val darkGrass = Color(stadium.turfTintDarkArgb)
+private fun DrawScope.drawStreetCageBorders(p: PitchProjector, pitch: PitchConfig) {
+    val hl = pitch.halfLength
+    val hw = pitch.halfWidth
+    val ghw = pitch.halfGoalWidth
+    val wallColor = Color(0x8894A3B8)
+    val postColor = Color(0xFFE2E8F0)
+    val w = (p.scale * 0.14f).coerceIn(2f, 4f)
+    // Side walls
+    drawLine(wallColor, p.toScreen(-hl, -hw, 0.7f), p.toScreen(hl, -hw, 0.7f), w)
+    drawLine(wallColor, p.toScreen(-hl, hw, 0.7f), p.toScreen(hl, hw, 0.7f), w)
+    // End walls beside goals
+    drawLine(wallColor, p.toScreen(-hl, -hw, 0.7f), p.toScreen(-hl, -ghw, 0.7f), w)
+    drawLine(wallColor, p.toScreen(-hl, ghw, 0.7f), p.toScreen(-hl, hw, 0.7f), w)
+    drawLine(wallColor, p.toScreen(hl, -hw, 0.7f), p.toScreen(hl, -ghw, 0.7f), w)
+    drawLine(wallColor, p.toScreen(hl, ghw, 0.7f), p.toScreen(hl, hw, 0.7f), w)
+    for (cx in listOf(-hl, hl)) {
+        for (cy in listOf(-hw, hw)) {
+            drawLine(postColor, p.toScreen(cx, cy, 0f), p.toScreen(cx, cy, 1.1f), w * 0.9f)
+        }
+    }
+}
 
-    // Outer turf apron
-    val apronPadX = 8f
-    val apronPadY = 6.5f
-    val tlApron = p.toScreen(-PitchConstants.HALF_LENGTH - apronPadX, -PitchConstants.HALF_WIDTH - apronPadY)
-    val trApron = p.toScreen(PitchConstants.HALF_LENGTH + apronPadX, -PitchConstants.HALF_WIDTH - apronPadY)
-    val brApron = p.toScreen(PitchConstants.HALF_LENGTH + apronPadX, PitchConstants.HALF_WIDTH + apronPadY)
-    val blApron = p.toScreen(-PitchConstants.HALF_LENGTH - apronPadX, PitchConstants.HALF_WIDTH + apronPadY)
+private fun DrawScope.drawProceduralTurf(p: PitchProjector, snapshot: MatchSnapshot) {
+    val pitch = snapshot.pitchConfig
+    val surface = pitch.surface
+    val (lightGrass, darkGrass) = when (surface) {
+        PitchSurface.BEACH -> Color(0xFFE8C47E) to Color(0xFFDAB165)
+        PitchSurface.STREET -> Color(0xFF474E57) to Color(0xFF3E444D)
+        else -> Color(snapshot.homeClub.stadium.turfTintLightArgb) to Color(snapshot.homeClub.stadium.turfTintDarkArgb)
+    }
+
+    val apronPadX = 6f
+    val apronPadY = 5f
+    val tlApron = p.toScreen(-pitch.halfLength - apronPadX, -pitch.halfWidth - apronPadY)
+    val trApron = p.toScreen(pitch.halfLength + apronPadX, -pitch.halfWidth - apronPadY)
+    val brApron = p.toScreen(pitch.halfLength + apronPadX, pitch.halfWidth + apronPadY)
+    val blApron = p.toScreen(-pitch.halfLength - apronPadX, pitch.halfWidth + apronPadY)
 
     val apronPath = Path().apply {
         moveTo(tlApron.x, tlApron.y)
@@ -157,17 +294,16 @@ private fun DrawScope.drawCheckeredTurf(p: PitchProjector, snapshot: MatchSnapsh
     }
     drawPath(apronPath, darkGrass)
 
-    // Classic Stickman Soccer 2014 checkerboard mowed squares (14 cols x 9 rows)
-    val cols = 14
-    val rows = 9
-    val colW = PitchConstants.PITCH_LENGTH / cols
-    val rowH = PitchConstants.PITCH_WIDTH / rows
+    val cols = if (surface.isCompact) 8 else 14
+    val rows = if (surface.isCompact) 6 else 9
+    val colW = pitch.pitchLength / cols
+    val rowH = pitch.pitchWidth / rows
 
     for (c in 0 until cols) {
-        val x0 = -PitchConstants.HALF_LENGTH + c * colW
+        val x0 = -pitch.halfLength + c * colW
         val x1 = x0 + colW
         for (r in 0 until rows) {
-            val y0 = -PitchConstants.HALF_WIDTH + r * rowH
+            val y0 = -pitch.halfWidth + r * rowH
             val y1 = y0 + rowH
             val tl = p.toScreen(x0, y0)
             val tr = p.toScreen(x1, y0)
@@ -183,72 +319,40 @@ private fun DrawScope.drawCheckeredTurf(p: PitchProjector, snapshot: MatchSnapsh
             drawPath(tile, if ((c + r) % 2 == 0) lightGrass else darkGrass)
         }
     }
-
-    // Warm sunlit center sheen
-    val midCenter = p.toScreen(0f, 0f)
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(Color(0x26FFFBE0), Color.Transparent),
-            center = midCenter,
-            radius = p.scale * 46f
-        ),
-        radius = p.scale * 46f,
-        center = midCenter
-    )
 }
 
-private fun DrawScope.drawPitchLines(p: PitchProjector) {
-    val lineColor = Color(0xF5FFFFFF)
+private fun DrawScope.drawPitchLines(p: PitchProjector, pitch: PitchConfig) {
+    val lineColor = if (pitch.surface == PitchSurface.BEACH) Color(0xCCFFFFFF) else Color(0xF5FFFFFF)
     val lineW = (p.scale * 0.16f).coerceIn(2.2f, 4.8f)
+    val hl = pitch.halfLength
+    val hw = pitch.halfWidth
 
     fun line(x1: Float, y1: Float, x2: Float, y2: Float) {
         drawLine(lineColor, p.toScreen(x1, y1), p.toScreen(x2, y2), strokeWidth = lineW)
     }
 
-    // Outer boundary
-    line(-PitchConstants.HALF_LENGTH, -PitchConstants.HALF_WIDTH, PitchConstants.HALF_LENGTH, -PitchConstants.HALF_WIDTH)
-    line(PitchConstants.HALF_LENGTH, -PitchConstants.HALF_WIDTH, PitchConstants.HALF_LENGTH, PitchConstants.HALF_WIDTH)
-    line(PitchConstants.HALF_LENGTH, PitchConstants.HALF_WIDTH, -PitchConstants.HALF_LENGTH, PitchConstants.HALF_WIDTH)
-    line(-PitchConstants.HALF_LENGTH, PitchConstants.HALF_WIDTH, -PitchConstants.HALF_LENGTH, -PitchConstants.HALF_WIDTH)
+    line(-hl, -hw, hl, -hw)
+    line(hl, -hw, hl, hw)
+    line(hl, hw, -hl, hw)
+    line(-hl, hw, -hl, -hw)
+    line(0f, -hw, 0f, hw)
 
-    // Halfway line
-    line(0f, -PitchConstants.HALF_WIDTH, 0f, PitchConstants.HALF_WIDTH)
-
-    // Center circle & spot
-    drawProjectedArc(p, 0f, 0f, PitchConstants.CENTER_CIRCLE_RADIUS, 0f, (2f * PI).toFloat(), lineColor, lineW)
+    val centerR = if (pitch.surface.isCompact) 5.5f else PitchConstants.CENTER_CIRCLE_RADIUS
+    drawProjectedArc(p, 0f, 0f, centerR, 0f, (2f * PI).toFloat(), lineColor, lineW)
     drawCircle(lineColor, radius = lineW * 1.4f, center = p.toScreen(0f, 0f))
 
-    // Left Penalty Box & 6-yard Box
-    val lx = -PitchConstants.HALF_LENGTH
-    line(lx, -PitchConstants.HALF_PENALTY_AREA_WIDTH, lx + PitchConstants.PENALTY_AREA_LENGTH, -PitchConstants.HALF_PENALTY_AREA_WIDTH)
-    line(lx + PitchConstants.PENALTY_AREA_LENGTH, -PitchConstants.HALF_PENALTY_AREA_WIDTH, lx + PitchConstants.PENALTY_AREA_LENGTH, PitchConstants.HALF_PENALTY_AREA_WIDTH)
-    line(lx + PitchConstants.PENALTY_AREA_LENGTH, PitchConstants.HALF_PENALTY_AREA_WIDTH, lx, PitchConstants.HALF_PENALTY_AREA_WIDTH)
+    val lx = -hl
+    line(lx, -pitch.halfPenaltyAreaWidth, lx + pitch.penaltyAreaLength, -pitch.halfPenaltyAreaWidth)
+    line(lx + pitch.penaltyAreaLength, -pitch.halfPenaltyAreaWidth, lx + pitch.penaltyAreaLength, pitch.halfPenaltyAreaWidth)
+    line(lx + pitch.penaltyAreaLength, pitch.halfPenaltyAreaWidth, lx, pitch.halfPenaltyAreaWidth)
 
-    line(lx, -PitchConstants.HALF_GOAL_AREA_WIDTH, lx + PitchConstants.GOAL_AREA_LENGTH, -PitchConstants.HALF_GOAL_AREA_WIDTH)
-    line(lx + PitchConstants.GOAL_AREA_LENGTH, -PitchConstants.HALF_GOAL_AREA_WIDTH, lx + PitchConstants.GOAL_AREA_LENGTH, PitchConstants.HALF_GOAL_AREA_WIDTH)
-    line(lx + PitchConstants.GOAL_AREA_LENGTH, PitchConstants.HALF_GOAL_AREA_WIDTH, lx, PitchConstants.HALF_GOAL_AREA_WIDTH)
+    val rx = hl
+    line(rx, -pitch.halfPenaltyAreaWidth, rx - pitch.penaltyAreaLength, -pitch.halfPenaltyAreaWidth)
+    line(rx - pitch.penaltyAreaLength, -pitch.halfPenaltyAreaWidth, rx - pitch.penaltyAreaLength, pitch.halfPenaltyAreaWidth)
+    line(rx - pitch.penaltyAreaLength, pitch.halfPenaltyAreaWidth, rx, pitch.halfPenaltyAreaWidth)
 
-    // Right Penalty Box & 6-yard Box
-    val rx = PitchConstants.HALF_LENGTH
-    line(rx, -PitchConstants.HALF_PENALTY_AREA_WIDTH, rx - PitchConstants.PENALTY_AREA_LENGTH, -PitchConstants.HALF_PENALTY_AREA_WIDTH)
-    line(rx - PitchConstants.PENALTY_AREA_LENGTH, -PitchConstants.HALF_PENALTY_AREA_WIDTH, rx - PitchConstants.PENALTY_AREA_LENGTH, PitchConstants.HALF_PENALTY_AREA_WIDTH)
-    line(rx - PitchConstants.PENALTY_AREA_LENGTH, PitchConstants.HALF_PENALTY_AREA_WIDTH, rx, PitchConstants.HALF_PENALTY_AREA_WIDTH)
-
-    line(rx, -PitchConstants.HALF_GOAL_AREA_WIDTH, rx - PitchConstants.GOAL_AREA_LENGTH, -PitchConstants.HALF_GOAL_AREA_WIDTH)
-    line(rx - PitchConstants.GOAL_AREA_LENGTH, -PitchConstants.HALF_GOAL_AREA_WIDTH, rx - PitchConstants.GOAL_AREA_LENGTH, PitchConstants.HALF_GOAL_AREA_WIDTH)
-    line(rx - PitchConstants.GOAL_AREA_LENGTH, PitchConstants.HALF_GOAL_AREA_WIDTH, rx, PitchConstants.HALF_GOAL_AREA_WIDTH)
-
-    // Penalty spots & arcs
-    drawCircle(lineColor, radius = lineW * 1.3f, center = p.toScreen(-PitchConstants.PENALTY_SPOT_X, 0f))
-    drawCircle(lineColor, radius = lineW * 1.3f, center = p.toScreen(PitchConstants.PENALTY_SPOT_X, 0f))
-    drawProjectedArc(p, -PitchConstants.PENALTY_SPOT_X, 0f, 9.15f, -0.92f, 0.92f, lineColor, lineW)
-    drawProjectedArc(p, PitchConstants.PENALTY_SPOT_X, 0f, 9.15f, PI.toFloat() - 0.92f, PI.toFloat() + 0.92f, lineColor, lineW)
-
-    // Corner arcs
-    drawProjectedArc(p, -PitchConstants.HALF_LENGTH, -PitchConstants.HALF_WIDTH, PitchConstants.CORNER_ARC_RADIUS, 0f, (PI / 2).toFloat(), lineColor, lineW)
-    drawProjectedArc(p, PitchConstants.HALF_LENGTH, -PitchConstants.HALF_WIDTH, PitchConstants.CORNER_ARC_RADIUS, (PI / 2).toFloat(), PI.toFloat(), lineColor, lineW)
-    drawProjectedArc(p, PitchConstants.HALF_LENGTH, PitchConstants.HALF_WIDTH, PitchConstants.CORNER_ARC_RADIUS, PI.toFloat(), (1.5 * PI).toFloat(), lineColor, lineW)
-    drawProjectedArc(p, -PitchConstants.HALF_LENGTH, PitchConstants.HALF_WIDTH, PitchConstants.CORNER_ARC_RADIUS, (1.5 * PI).toFloat(), (2 * PI).toFloat(), lineColor, lineW)
+    drawCircle(lineColor, radius = lineW * 1.3f, center = p.toScreen(-pitch.penaltySpotX, 0f))
+    drawCircle(lineColor, radius = lineW * 1.3f, center = p.toScreen(pitch.penaltySpotX, 0f))
 }
 
 private fun DrawScope.drawProjectedArc(
@@ -273,15 +377,17 @@ private fun DrawScope.drawProjectedArc(
 
 private fun DrawScope.drawGoalStructure(
     p: PitchProjector,
+    pitch: PitchConfig,
     isLeft: Boolean,
-    netRipple: Float
+    netRipple: Float,
+    fullFrame: Boolean
 ) {
-    val gx = if (isLeft) -PitchConstants.HALF_LENGTH else PitchConstants.HALF_LENGTH
-    val backX = if (isLeft) gx - PitchConstants.GOAL_DEPTH else gx + PitchConstants.GOAL_DEPTH
-    val hw = PitchConstants.HALF_GOAL_WIDTH
-    val gh = PitchConstants.GOAL_HEIGHT
+    val gx = if (isLeft) -pitch.halfLength else pitch.halfLength
+    val backX = if (isLeft) gx - pitch.goalDepth else gx + pitch.goalDepth
+    val hw = pitch.halfGoalWidth
+    val gh = pitch.goalHeight
 
-    val rippleOffset = if (netRipple > 0f) sin(netRipple * 28f) * 0.30f * netRipple else 0f
+    val rippleOffset = if (netRipple > 0f) sin(netRipple * 28f) * 0.34f * netRipple else 0f
 
     val frontTopB = p.toScreen(gx, -hw, gh)
     val frontBottomB = p.toScreen(gx, -hw, 0f)
@@ -293,7 +399,26 @@ private fun DrawScope.drawGoalStructure(
     val backTopF = p.toScreen(backX + (if (isLeft) -rippleOffset else rippleOffset), hw, gh * 0.72f)
     val backBottomF = p.toScreen(backX + (if (isLeft) -rippleOffset else rippleOffset), hw, 0f)
 
-    // Goal interior shadow
+    if (!fullFrame) {
+        // Subtle animated net shimmer on top of the pre-rendered 2014 stadium goal when a goal is scored
+        if (netRipple > 0f) {
+            val shimmerAlpha = (netRipple * 0.45f).coerceIn(0f, 0.45f)
+            val rippleColor = Color.White.copy(alpha = shimmerAlpha)
+            val netW = (p.scale * 0.06f).coerceAtLeast(1.2f)
+            for (i in 0..8) {
+                val t = i / 8f
+                val y = -hw + t * pitch.goalWidth
+                val ft = p.toScreen(gx, y, gh)
+                val bt = p.toScreen(backX + (if (isLeft) -rippleOffset else rippleOffset), y, gh * 0.72f)
+                val bb = p.toScreen(backX + (if (isLeft) -rippleOffset else rippleOffset), y, 0f)
+                drawLine(rippleColor, ft, bt, netW)
+                drawLine(rippleColor, bt, bb, netW)
+            }
+        }
+        return
+    }
+
+    // Goal interior shadow (for Beach, Street, and procedural fallback)
     val shadowPath = Path().apply {
         moveTo(frontBottomB.x, frontBottomB.y)
         lineTo(backBottomB.x, backBottomB.y)
@@ -301,31 +426,28 @@ private fun DrawScope.drawGoalStructure(
         lineTo(frontBottomF.x, frontBottomF.y)
         close()
     }
-    drawPath(shadowPath, Color(0x44000000))
+    drawPath(shadowPath, Color(0x40000000))
 
-    // Dense silver net mesh matching reference screenshot
-    val netColor = Color(0xAAE2E8F0)
+    val netColor = Color(0xB8E2E8F0)
     val netW = (p.scale * 0.055f).coerceAtLeast(1f)
     for (i in 0..8) {
         val t = i / 8f
-        val y = -hw + t * PitchConstants.GOAL_WIDTH
+        val y = -hw + t * pitch.goalWidth
         val ft = p.toScreen(gx, y, gh)
-        val bt = p.toScreen(backX, y, gh * 0.72f)
-        val bb = p.toScreen(backX, y, 0f)
+        val bt = p.toScreen(backX + (if (isLeft) -rippleOffset else rippleOffset), y, gh * 0.72f)
+        val bb = p.toScreen(backX + (if (isLeft) -rippleOffset else rippleOffset), y, 0f)
         drawLine(netColor, ft, bt, netW)
         drawLine(netColor, bt, bb, netW)
     }
     for (j in 0..5) {
         val z = (j / 5f) * gh * 0.72f
-        val b1 = p.toScreen(backX, -hw, z)
-        val b2 = p.toScreen(backX, hw, z)
+        val b1 = p.toScreen(backX + (if (isLeft) -rippleOffset else rippleOffset), -hw, z)
+        val b2 = p.toScreen(backX + (if (isLeft) -rippleOffset else rippleOffset), hw, z)
         drawLine(netColor, b1, b2, netW)
-        // Side net horizontal ribs
         drawLine(netColor, p.toScreen(gx, -hw, z * 1.25f), b1, netW)
         drawLine(netColor, p.toScreen(gx, hw, z * 1.25f), b2, netW)
     }
 
-    // White angled side-supports & back frame
     val postW = (p.scale * 0.24f).coerceIn(2.8f, 7.5f)
     drawLine(Color(0xFFE2E8F0), frontTopB, backTopB, postW * 0.55f)
     drawLine(Color(0xFFE2E8F0), frontTopF, backTopF, postW * 0.55f)
@@ -335,7 +457,6 @@ private fun DrawScope.drawGoalStructure(
     drawLine(Color(0xFFCBD5E1), frontBottomB, backBottomB, postW * 0.45f)
     drawLine(Color(0xFFCBD5E1), frontBottomF, backBottomF, postW * 0.45f)
 
-    // Main front white goalposts & crossbar
     drawLine(Color.White, frontBottomB, frontTopB, postW, cap = StrokeCap.Round)
     drawLine(Color.White, frontBottomF, frontTopF, postW, cap = StrokeCap.Round)
     drawLine(Color.White, frontTopB, frontTopF, postW, cap = StrokeCap.Round)
@@ -354,7 +475,6 @@ private fun DrawScope.drawStickmanPlayer(
     val gScale = projector.groundScale(player.y)
     val basePos = projector.toScreen(player.x, player.y, 0f)
 
-    // 1. Ground ring & EA FC tactical indicators
     if (isControlled || isCareerStar) {
         val ringColor = if (isCareerStar) BroadcastGold else ElectricLime
         val ringR = gScale * 1.05f
@@ -363,7 +483,6 @@ private fun DrawScope.drawStickmanPlayer(
             topLeft = Offset(basePos.x - ringR, basePos.y - ringR * 0.62f),
             size = Size(ringR * 2f, ringR * 1.24f)
         )
-        // Stamina arc around active player (EA FC style)
         val staminaFrac = (player.stamina / 100f).coerceIn(0f, 1f)
         val staminaColor = when {
             staminaFrac > 0.55f -> ringColor
@@ -379,12 +498,10 @@ private fun DrawScope.drawStickmanPlayer(
             size = Size(ringR * 2f, ringR * 1.24f),
             style = Stroke(width = (gScale * 0.15f).coerceAtLeast(2.2f))
         )
-        // Aim direction arrow dot on ring
         val ax = basePos.x + cos(player.facingAngle) * ringR * 1.15f
         val ay = basePos.y + sin(player.facingAngle) * ringR * 0.72f
         drawCircle(ringColor, radius = (gScale * 0.20f).coerceAtLeast(2.6f), center = Offset(ax, ay))
 
-        // EA FC Power Charge Bar right below player when charging a pass/shot
         if (activeChargeRatio > 0.05f) {
             val barW = gScale * 2.4f
             val barH = (gScale * 0.34f).coerceAtLeast(4f)
@@ -396,7 +513,6 @@ private fun DrawScope.drawStickmanPlayer(
                 size = Size(barW, barH),
                 cornerRadius = CornerRadius(barH / 2f, barH / 2f)
             )
-            // Sweet-spot tick (0.68..0.88)
             drawRect(
                 color = Color(0x66FFFFFF),
                 topLeft = Offset(barX + barW * 0.68f, barY),
@@ -432,7 +548,6 @@ private fun DrawScope.drawStickmanPlayer(
         )
     }
 
-    // 2. Soft dark oval shadow directly under feet (matching reference)
     val shadowR = gScale * 0.82f
     drawOval(
         color = Color(0x5A0A1405),
@@ -440,7 +555,6 @@ private fun DrawScope.drawStickmanPlayer(
         size = Size(shadowR * 1.65f, shadowR * 0.88f)
     )
 
-    // 3. Stickman proportions matching Stickman Soccer 2014 screenshot
     val heightPx = gScale * 2.35f
     val headR = heightPx * 0.23f
     val torsoH = heightPx * 0.35f
@@ -459,12 +573,13 @@ private fun DrawScope.drawStickmanPlayer(
     }
     val bounce = when (player.animState) {
         AnimationState.RUN, AnimationState.SPRINT -> abs(cos(player.runCyclePhase)) * heightPx * 0.06f
-        AnimationState.CELEBRATE -> abs(sin(player.runCyclePhase * 1.4f)) * heightPx * 0.14f
+        AnimationState.CELEBRATE -> abs(sin(player.runCyclePhase * 1.4f)) * heightPx * 0.28f
         else -> 0f
     }
 
     val bodyTiltDeg = when (player.animState) {
         AnimationState.SLIDE_TACKLE -> -44f * sideDir
+        AnimationState.STUMBLE -> -28f * sideDir
         AnimationState.GK_DIVE -> 58f * sign(player.vy.takeIf { abs(it) > 0.1f } ?: 1f)
         AnimationState.SPRINT -> 11f * sideDir
         else -> 0f
@@ -474,15 +589,13 @@ private fun DrawScope.drawStickmanPlayer(
     val shoulderCenter = Offset(hipCenter.x, hipCenter.y - torsoH)
     val headCenter = Offset(shoulderCenter.x, shoulderCenter.y - headR * 1.02f)
 
-    // Goalkeeper wears sleek dark kit like the reference screenshot; outfielders wear team kit
     val isGk = player.role == PositionRole.GK
     val jerseyColor = if (isGk) Color(0xFF14181F) else kit.primaryColor
     val secondaryColor = if (isGk) Color(0xFF334155) else kit.secondaryColor
-    val stickLimbColor = Color(0xFF111318) // Iconic black stickman arms & legs!
+    val stickLimbColor = Color(0xFF111318)
     val bootColor = Color(0xFF0B0D10)
 
     rotate(degrees = bodyTiltDeg, pivot = hipCenter) {
-        // Articulated Black Stickman Legs
         val hipL = Offset(hipCenter.x - torsoW * 0.22f, hipCenter.y)
         val hipR = Offset(hipCenter.x + torsoW * 0.22f, hipCenter.y)
         val footL = Offset(hipL.x - stride * 0.68f, basePos.y - bounce * 0.35f - max(0f, -stride) * 0.25f)
@@ -493,7 +606,6 @@ private fun DrawScope.drawStickmanPlayer(
         drawCircle(bootColor, radius = limbW * 0.62f, center = footL)
         drawCircle(bootColor, radius = limbW * 0.62f, center = footR)
 
-        // Shorts
         drawRoundRect(
             color = if (isGk) Color(0xFF14181F) else kit.shortsColor,
             topLeft = Offset(hipCenter.x - torsoW * 0.48f, hipCenter.y - torsoH * 0.22f),
@@ -501,14 +613,20 @@ private fun DrawScope.drawStickmanPlayer(
             cornerRadius = CornerRadius(limbW * 0.5f, limbW * 0.5f)
         )
 
-        // Back Black Stickman Arm
         val armSwing = stride * 0.75f
-        val armRaise = if (player.animState == AnimationState.CELEBRATE) -torsoH * 0.85f else torsoH * 0.52f
+        val armRaise = when (player.animState) {
+            AnimationState.THROW_IN -> -torsoH * 0.95f
+            AnimationState.CELEBRATE -> -torsoH * 0.85f
+            else -> torsoH * 0.52f
+        }
         val shoulderL = Offset(shoulderCenter.x - torsoW * 0.48f, shoulderCenter.y + torsoH * 0.14f)
-        val handL = Offset(shoulderL.x - limbW * 0.85f + armSwing * 0.55f, shoulderL.y + armRaise)
+        val handL = if (player.animState == AnimationState.THROW_IN) {
+            Offset(headCenter.x - headR * 0.35f, shoulderL.y + armRaise)
+        } else {
+            Offset(shoulderL.x - limbW * 0.85f + armSwing * 0.55f, shoulderL.y + armRaise)
+        }
         drawLine(stickLimbColor, shoulderL, handL, strokeWidth = limbW * 0.85f, cap = StrokeCap.Round)
 
-        // Compact Shaded Team Torso
         val torsoTopLeft = Offset(shoulderCenter.x - torsoW * 0.5f, shoulderCenter.y)
         drawRoundRect(
             brush = Brush.verticalGradient(
@@ -549,12 +667,14 @@ private fun DrawScope.drawStickmanPlayer(
             }
         }
 
-        // Front Black Stickman Arm
         val shoulderR = Offset(shoulderCenter.x + torsoW * 0.48f, shoulderCenter.y + torsoH * 0.14f)
-        val handR = Offset(shoulderR.x + limbW * 0.85f - armSwing * 0.55f, shoulderR.y + armRaise)
+        val handR = if (player.animState == AnimationState.THROW_IN) {
+            Offset(headCenter.x + headR * 0.35f, shoulderR.y + armRaise)
+        } else {
+            Offset(shoulderR.x + limbW * 0.85f - armSwing * 0.55f, shoulderR.y + armRaise)
+        }
         drawLine(stickLimbColor, shoulderR, handR, strokeWidth = limbW * 0.85f, cap = StrokeCap.Round)
 
-        // Iconic Glossy Black 3D Stickman Sphere Head with White Specular Highlight!
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(Color(0xFF475569), Color(0xFF0F131A), Color(0xFF05070A)),
@@ -564,7 +684,6 @@ private fun DrawScope.drawStickmanPlayer(
             radius = headR,
             center = headCenter
         )
-        // Specular highlight dot on top-left of glossy head (exact Stickman Soccer 2014 detail)
         drawCircle(
             color = Color(0xCCFFFFFF),
             radius = (headR * 0.20f).coerceAtLeast(1.4f),
@@ -572,7 +691,6 @@ private fun DrawScope.drawStickmanPlayer(
         )
     }
 
-    // 4. Floating 3D Inverted Triangle Marker above controlled player (exact match to screenshot!)
     if (isControlled || isCareerStar) {
         val triColor = if (isCareerStar) BroadcastGold else Color(0xFF1F2937)
         val triRim = if (isCareerStar) Color.White else ElectricLime
@@ -607,7 +725,6 @@ private fun DrawScope.drawSoccerBall(
     val ballPos = p.toScreen(ball.x, ball.y, ball.z)
     val r = (p.groundScale(ball.y) * 0.42f).coerceIn(4.5f, 12.5f)
 
-    // Subtle motion speed trail
     if (trail.size >= 2) {
         trail.forEachIndexed { idx, (tx, ty) ->
             val alpha = ((idx + 1).toFloat() / trail.size) * 0.25f
@@ -616,7 +733,6 @@ private fun DrawScope.drawSoccerBall(
         }
     }
 
-    // Ground shadow
     val shadowScale = (1f - (ball.z / 9f)).coerceIn(0.45f, 1f)
     drawOval(
         color = Color(0x66060D03),
@@ -624,7 +740,6 @@ private fun DrawScope.drawSoccerBall(
         size = Size(r * 2.0f * shadowScale, r * 1.05f * shadowScale)
     )
 
-    // Ball sphere
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(Color.White, Color(0xFFE2E8F0), Color(0xFF94A3B8)),
@@ -635,7 +750,6 @@ private fun DrawScope.drawSoccerBall(
         center = ballPos
     )
 
-    // Classic pentagon patches
     rotate(degrees = (ball.rollAngle * 57.3f) % 360f, pivot = ballPos) {
         drawCircle(Color(0xFF0F172A), radius = r * 0.29f, center = ballPos)
         for (i in 0 until 5) {

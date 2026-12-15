@@ -278,6 +278,16 @@ data class CrestDesign(
     val symbol: CrestSymbol
 )
 
+enum class PitchSurface(val label: String, val assetPrefix: String, val isCompact: Boolean) {
+    FIELD_1("Estádio Listras", "Field1", false),
+    FIELD_2("Arena Diagonal", "Field2", false),
+    FIELD_3("Arena Gramado Sul", "Field3", false),
+    FIELD_4("Estádio Clássico 2014", "Field4", false),
+    FIELD_5("Arena Circular", "Field5", false),
+    BEACH("Beach Soccer", "FieldBeach", true),
+    STREET("Street Soccer", "FieldStreet", true)
+}
+
 @JsonClass(generateAdapter = true)
 data class Stadium(
     val id: String,
@@ -286,7 +296,8 @@ data class Stadium(
     val capacity: Int,
     val turfTintLightArgb: Long = 0xFF289F4E,
     val turfTintDarkArgb: Long = 0xFF218B43,
-    val floodlightStyle: String = "Night Arena"
+    val floodlightStyle: String = "Night Arena",
+    val surface: PitchSurface = PitchSurface.FIELD_4
 )
 
 @JsonClass(generateAdapter = true)
@@ -314,6 +325,11 @@ data class Club(
         get() = squad.sumOf { it.salaryWeekly.toLong() }
 }
 
+enum class ControlMode(val label: String) {
+    MANUAL("Manual"),
+    AUTOMATIC("Automático (2014)")
+}
+
 @JsonClass(generateAdapter = true)
 data class ControlSettings(
     val analogScale: Float = 1.0f,
@@ -323,7 +339,8 @@ data class ControlSettings(
     val analogOffsetY: Float = 0f,
     val buttonsOffsetX: Float = 0f,
     val buttonsOffsetY: Float = 0f,
-    val autoSwitchOnAirBalls: Boolean = true
+    val autoSwitchOnAirBalls: Boolean = true,
+    val controlMode: ControlMode = ControlMode.MANUAL
 )
 
 @JsonClass(generateAdapter = true)
@@ -332,5 +349,8 @@ data class MatchSettings(
     val difficulty: Difficulty = Difficulty.PRO,
     val cameraZoom: Float = 1.0f,
     val showMinimap: Boolean = true,
-    val autoSwitchOnAirBalls: Boolean = true
+    val autoSwitchOnAirBalls: Boolean = true,
+    val soundEnabled: Boolean = true,
+    val musicEnabled: Boolean = true,
+    val sfxVolume: Float = 0.85f
 )

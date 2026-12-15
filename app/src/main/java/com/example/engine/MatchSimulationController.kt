@@ -13,9 +13,11 @@ class MatchSimulationController(
     private val humanSide: TeamSide = TeamSide.HOME,
     private val isKnockout: Boolean = false,
     private val playerCareerLockId: String? = null,
+    val pitchConfig: PitchConfig = PitchConfig.standard(homeClub.stadium.surface),
+    private val controlMode: ControlMode = ControlMode.MANUAL,
     private val random: Random = Random.Default
 ) {
-    private val physics = PhysicsEngine(random)
+    private val physics = PhysicsEngine(random, pitchConfig)
     private val ai = TacticalAiEngine(random)
 
     private var homeFormation = homeClub.formation
@@ -81,17 +83,118 @@ class MatchSimulationController(
     private var shootoutTurnSide = TeamSide.HOME
     private var shootoutKickReady = false
 
+    private var trainingDrill = TrainingDrill.FREE_ATTACK
+    private val pendingSoundCues = mutableListOf<SoundCue>()
+    private var bounceSoundCooldown = 0f
+
     private var accumulator = 0f
 
     init {
         initSquads()
-        setupKickoff(TeamSide.HOME)
+        when (pitchConfig.mode) {
+            MatchMode.TRAINING -> setupTrainingDrill(TrainingDrill.FREE_ATTACK)
+            MatchMode.SHOOTOUT -> startPenaltyShootout()
+            else -> setupKickoff(TeamSide.HOME)
+        }
     }
 
     private fun initSquads() {
         players.clear()
         homeBench.clear()
         awayBench.clear()
+
+        if (pitchConfig.mode == MatchMode.TRAINING) {
+            val homeStarters = pickCompactSquad(homeClub, 6)
+            val attackSlots = listOf(
+                FormationSlot(PositionRole.GK, 0.06f, 0.50f),
+                FormationSlot(PositionRole.CM, 0.45f, 0.35f),
+                FormationSlot(PositionRole.CM, 0.45f, 0.65f),
+                FormationSlot(PositionRole.LW, 0.68f, 0.22f),
+                FormationSlot(PositionRole.ST, 0.66f, 0.50f),
+                FormationSlot(PositionRole.RW, 0.68f, 0.78f)
+            )
+            homeStarters.forEachIndexed { idx, prof ->
+                val slot = attackSlots[idx]
+                players.add(
+                    SimPlayer(
+                        id = prof.id,
+                        profile = prof,
+                        side = TeamSide.HOME,
+                        slotIndex = idx,
+                        role = slot.role,
+                        x = (slot.baseX - 0.5f) * pitchConfig.pitchLength,
+                        y = (slot.baseY - 0.5f) * pitchConfig.pitchWidth
+                    )
+                )
+            }
+            val awayStarters = pickCompactSquad(awayClub, 3)
+            val defSlots = listOf(
+                FormationSlot(PositionRole.GK, 0.05f, 0.50f),
+                FormationSlot(PositionRole.CB, 0.22f, 0.38f),
+                FormationSlot(PositionRole.CB, 0.22f, 0.62f)
+            )
+            awayStarters.forEachIndexed { idx, prof ->
+                val slot = defSlots[idx]
+                players.add(
+                    SimPlayer(
+                        id = prof.id,
+                        profile = prof,
+                        side = TeamSide.AWAY,
+                        slotIndex = idx,
+                        role = slot.role,
+                        x = ((1f - slot.baseX) - 0.5f) * pitchConfig.pitchLength,
+                        y = ((1f - slot.baseY) - 0.5f) * pitchConfig.pitchWidth
+                    )
+                )
+            }
+            controlledPlayerId = players.firstOrNull { it.side == TeamSide.HOME && it.role == PositionRole.ST }?.id
+            return
+        }
+
+        if (pitchConfig.teamSize == 5) {
+            val compactSlots = listOf(
+                FormationSlot(PositionRole.GK, 0.06f, 0.50f),
+                FormationSlot(PositionRole.CB, 0.28f, 0.50f),
+                FormationSlot(PositionRole.CM, 0.48f, 0.28f),
+                FormationSlot(PositionRole.CM, 0.48f, 0.72f),
+                FormationSlot(PositionRole.ST, 0.74f, 0.50f)
+            )
+            val homeStarters = pickCompactSquad(homeClub, 5)
+            homeBench.addAll(homeClub.squad.filter { p -> homeStarters.none { it.id == p.id } })
+            homeStarters.forEachIndexed { idx, prof ->
+                val slot = compactSlots[idx]
+                players.add(
+                    SimPlayer(
+                        id = prof.id,
+                        profile = prof,
+                        side = TeamSide.HOME,
+                        slotIndex = idx,
+                        role = slot.role,
+                        x = (slot.baseX - 0.5f) * pitchConfig.pitchLength,
+                        y = (slot.baseY - 0.5f) * pitchConfig.pitchWidth
+                    )
+                )
+            }
+            val awayStarters = pickCompactSquad(awayClub, 5)
+            awayBench.addAll(awayClub.squad.filter { p -> awayStarters.none { it.id == p.id } })
+            awayStarters.forEachIndexed { idx, prof ->
+                val slot = compactSlots[idx]
+                players.add(
+                    SimPlayer(
+                        id = prof.id,
+                        profile = prof,
+                        side = TeamSide.AWAY,
+                        slotIndex = idx,
+                        role = slot.role,
+                        x = ((1f - slot.baseX) - 0.5f) * pitchConfig.pitchLength,
+                        y = ((1f - slot.baseY) - 0.5f) * pitchConfig.pitchWidth
+                    )
+                )
+            }
+            controlledPlayerId = players.firstOrNull { it.side == humanSide && it.role == PositionRole.ST }?.id
+                ?: players.firstOrNull { it.side == humanSide && it.role != PositionRole.GK }?.id
+            return
+        }
 
         val homeStarters = pickBestEleven(homeClub)
         homeBench.addAll(homeClub.squad.filter { p -> homeStarters.none { it.id == p.id } })
@@ -104,8 +207,8 @@ class MatchSimulationController(
                     side = TeamSide.HOME,
                     slotIndex = idx,
                     role = slot.role,
-                    x = (slot.baseX - 0.5f) * PitchConstants.PITCH_LENGTH,
-                    y = (slot.baseY - 0.5f) * PitchConstants.PITCH_WIDTH
+                    x = (slot.baseX - 0.5f) * pitchConfig.pitchLength,
+                    y = (slot.baseY - 0.5f) * pitchConfig.pitchWidth
                 )
             )
         }
@@ -121,8 +224,8 @@ class MatchSimulationController(
                     side = TeamSide.AWAY,
                     slotIndex = idx,
                     role = slot.role,
-                    x = ((1f - slot.baseX) - 0.5f) * PitchConstants.PITCH_LENGTH,
-                    y = ((1f - slot.baseY) - 0.5f) * PitchConstants.PITCH_WIDTH
+                    x = ((1f - slot.baseX) - 0.5f) * pitchConfig.pitchLength,
+                    y = ((1f - slot.baseY) - 0.5f) * pitchConfig.pitchWidth
                 )
             )
         }
@@ -130,6 +233,25 @@ class MatchSimulationController(
         controlledPlayerId = playerCareerLockId
             ?: players.firstOrNull { it.side == humanSide && it.role == PositionRole.ST }?.id
             ?: players.firstOrNull { it.side == humanSide && it.role != PositionRole.GK }?.id
+    }
+
+    private fun pickCompactSquad(club: Club, count: Int): List<PlayerProfile> {
+        val remaining = club.squad.toMutableList()
+        val chosen = mutableListOf<PlayerProfile>()
+        val roles = when (count) {
+            3 -> listOf(PositionRole.GK, PositionRole.CB, PositionRole.CB)
+            5 -> listOf(PositionRole.GK, PositionRole.CB, PositionRole.CM, PositionRole.CM, PositionRole.ST)
+            else -> listOf(PositionRole.GK, PositionRole.CM, PositionRole.CM, PositionRole.LW, PositionRole.ST, PositionRole.RW)
+        }
+        for (r in roles) {
+            val best = remaining.minByOrNull { p ->
+                val match = if (p.primaryRole == r) 0 else if (p.primaryRole.line == r.line) 12 else 30
+                match - p.attributes.overall
+            } ?: break
+            chosen.add(best)
+            remaining.remove(best)
+        }
+        return chosen
     }
 
     private fun pickBestEleven(club: Club): List<PlayerProfile> {
@@ -201,6 +323,88 @@ class MatchSimulationController(
         setupKickoff(TeamSide.AWAY)
     }
 
+    fun setTrainingDrill(drill: TrainingDrill) {
+        if (pitchConfig.mode != MatchMode.TRAINING) return
+        setupTrainingDrill(drill)
+    }
+
+    fun resetTrainingBall() {
+        if (pitchConfig.mode != MatchMode.TRAINING) return
+        setupTrainingDrill(trainingDrill)
+    }
+
+    private fun setupTrainingDrill(drill: TrainingDrill) {
+        trainingDrill = drill
+        phase = MatchPhase.LIVE
+        isReplayActive = false
+        ballTrail.clear()
+        val gk = players.firstOrNull { it.side == TeamSide.AWAY && it.role == PositionRole.GK }
+        val defs = players.filter { it.side == TeamSide.AWAY && it.role != PositionRole.GK }
+        val striker = players.firstOrNull { it.side == TeamSide.HOME && it.role == PositionRole.ST }
+            ?: players.firstOrNull { it.side == TeamSide.HOME && it.role != PositionRole.GK }
+        val mates = players.filter { it.side == TeamSide.HOME && it.id != striker?.id && it.role != PositionRole.GK }
+
+        if (gk != null) {
+            gk.x = pitchConfig.halfLength - 1.8f
+            gk.y = 0f
+            gk.vx = 0f
+            gk.vy = 0f
+            gk.facingAngle = PI.toFloat()
+        }
+
+        when (drill) {
+            TrainingDrill.FREE_ATTACK -> {
+                placeBallAtRestart(14f, 0f)
+                striker?.let { it.x = 12.6f; it.y = 0f; it.vx = 0f; it.vy = 0f; it.facingAngle = 0f; controlledPlayerId = it.id }
+                mates.forEachIndexed { i, m ->
+                    m.x = 6f + (i % 2) * 5f
+                    m.y = (i - 1.5f) * 9f
+                    m.vx = 0f; m.vy = 0f; m.facingAngle = 0f
+                }
+                defs.forEachIndexed { i, d ->
+                    d.x = 31f
+                    d.y = if (i == 0) -6.5f else 6.5f
+                    d.vx = 0f; d.vy = 0f; d.facingAngle = PI.toFloat()
+                }
+                phaseBanner = "TREINO: ATAQUE LIVRE"
+            }
+            TrainingDrill.FREE_KICK_DRILL -> {
+                val fkX = pitchConfig.halfLength - 22f
+                val fkY = -5f
+                placeBallAtRestart(fkX, fkY)
+                striker?.let { it.x = fkX - 1.3f; it.y = fkY; it.vx = 0f; it.vy = 0f; it.facingAngle = 0f; controlledPlayerId = it.id }
+                mates.forEachIndexed { i, m ->
+                    m.x = fkX + 3f
+                    m.y = 8f + i * 3.5f
+                    m.vx = 0f; m.vy = 0f; m.facingAngle = 0f
+                }
+                defs.forEachIndexed { i, d ->
+                    d.x = fkX + 9.2f
+                    d.y = fkY + (i - 0.5f) * 1.4f
+                    d.vx = 0f; d.vy = 0f; d.facingAngle = PI.toFloat()
+                }
+                phaseBanner = "TREINO: COBRANÇA DE FALTA"
+            }
+            TrainingDrill.PENALTY_DRILL -> {
+                val spotX = pitchConfig.penaltySpotX
+                placeBallAtRestart(spotX, 0f)
+                striker?.let { it.x = spotX - 1.4f; it.y = 0f; it.vx = 0f; it.vy = 0f; it.facingAngle = 0f; controlledPlayerId = it.id }
+                mates.forEachIndexed { i, m ->
+                    m.x = spotX - 15f
+                    m.y = (i - 1.5f) * 5f
+                    m.vx = 0f; m.vy = 0f
+                }
+                defs.forEachIndexed { i, d ->
+                    d.x = spotX - 14f
+                    d.y = (if (i == 0) -8f else 8f)
+                    d.vx = 0f; d.vy = 0f
+                }
+                phaseBanner = "TREINO: PÊNALTI"
+            }
+        }
+        emitSound(SoundCue.WHISTLE)
+    }
+
     fun startPenaltyShootout() {
         phase = MatchPhase.PENALTY_SHOOTOUT
         shootoutHomeResults.clear()
@@ -213,6 +417,7 @@ class MatchSimulationController(
         val clampedDelta = frameDeltaSec.coerceIn(0f, 0.05f)
         activeChargeRatio = input.activeChargeRatio
         accumulator += clampedDelta
+        if (bounceSoundCooldown > 0f) bounceSoundCooldown = (bounceSoundCooldown - clampedDelta).coerceAtLeast(0f)
 
         var consumedInput = input
         while (accumulator >= PitchConstants.FIXED_DT) {
@@ -234,14 +439,24 @@ class MatchSimulationController(
         if (!isReplayActive) {
             val lookAheadX = (ball.vx * 0.35f).coerceIn(-8f, 8f)
             val lookAheadY = (ball.vy * 0.25f).coerceIn(-5f, 5f)
-            val targetCamX = (ball.x + lookAheadX).coerceIn(-PitchConstants.HALF_LENGTH + 14f, PitchConstants.HALF_LENGTH - 14f)
-            val targetCamY = (ball.y + lookAheadY).coerceIn(-PitchConstants.HALF_WIDTH + 9f, PitchConstants.HALF_WIDTH - 9f)
+            val marginX = (pitchConfig.halfLength * 0.26f).coerceAtMost(14f)
+            val marginY = (pitchConfig.halfWidth * 0.26f).coerceAtMost(9f)
+            val targetCamX = (ball.x + lookAheadX).coerceIn(-pitchConfig.halfLength + marginX, pitchConfig.halfLength - marginX)
+            val targetCamY = (ball.y + lookAheadY).coerceIn(-pitchConfig.halfWidth + marginY, pitchConfig.halfWidth - marginY)
             val camAlpha = 1f - exp(-5.2f * clampedDelta)
             cameraX += (targetCamX - cameraX) * camAlpha
             cameraY += (targetCamY - cameraY) * camAlpha
         }
 
-        return buildSnapshot()
+        val cues = pendingSoundCues.toList()
+        pendingSoundCues.clear()
+        return buildSnapshot(cues)
+    }
+
+    private fun emitSound(cue: SoundCue) {
+        if (pendingSoundCues.size < 8) {
+            pendingSoundCues.add(cue)
+        }
     }
 
     private fun stepFixed(dt: Float, input: InputState) {
@@ -258,7 +473,13 @@ class MatchSimulationController(
                         isReplayActive = false
                         replayClip = emptyList()
                         replayBuffer.clear()
-                        setupKickoff(restartSide)
+                        if (pitchConfig.mode == MatchMode.GOLDEN_GOAL) {
+                            phase = MatchPhase.FULLTIME
+                            phaseBanner = "GOL DE OURO! FIM DE JOGO!"
+                            emitSound(SoundCue.WHISTLE_END)
+                        } else {
+                            setupKickoff(restartSide)
+                        }
                     }
                     return
                 }
@@ -276,12 +497,18 @@ class MatchSimulationController(
                 }
                 physics.stepBallPhysics(ball, dt)
                 if (phaseTimer <= 0f) {
-                    if (replayBuffer.size >= 30) {
+                    if (pitchConfig.mode == MatchMode.TRAINING) {
+                        setupTrainingDrill(trainingDrill)
+                    } else if (replayBuffer.size >= 30) {
                         replayClip = replayBuffer.toList()
                         replayCursor = 0
                         replayTickToggle = false
                         isReplayActive = true
                         phaseBanner = "REPLAY DO GOL"
+                    } else if (pitchConfig.mode == MatchMode.GOLDEN_GOAL) {
+                        phase = MatchPhase.FULLTIME
+                        phaseBanner = "GOL DE OURO! FIM DE JOGO!"
+                        emitSound(SoundCue.WHISTLE_END)
                     } else {
                         setupKickoff(restartSide)
                     }
@@ -293,6 +520,7 @@ class MatchSimulationController(
                 if (phaseTimer <= 0f) {
                     phase = MatchPhase.LIVE
                     phaseBanner = null
+                    emitSound(SoundCue.WHISTLE)
                     // Kickoff tap
                     val kicker = players.firstOrNull { it.side == restartSide && it.role == PositionRole.ST }
                         ?: players.firstOrNull { it.side == restartSide && it.role != PositionRole.GK }
@@ -300,6 +528,7 @@ class MatchSimulationController(
                         val mate = players.firstOrNull { it.side == restartSide && it.id != kicker.id && it.role != PositionRole.GK }
                         if (mate != null) {
                             physics.executeKick(kicker, ball, KickType.PASS, mate.x, mate.y, 0.4f)
+                            emitSound(SoundCue.KICK)
                         }
                     }
                 }
@@ -316,26 +545,34 @@ class MatchSimulationController(
             MatchPhase.LIVE -> Unit
         }
 
-        // Update match clock
-        halfElapsedSec += dt
-        val halfTarget = matchSettings.halfDurationSeconds.toFloat()
-        if (halfElapsedSec >= halfTarget && stoppageSec == 0f) {
-            stoppageSec = (2f + random.nextInt(3)).coerceAtMost(5f) * (halfTarget / 45f)
-            phaseBanner = "+${max(1, (stoppageSec * 45f / halfTarget).roundToInt())} MIN ACRÉSCIMOS"
-        }
-        if (halfElapsedSec >= halfTarget + stoppageSec) {
-            if (half == 1) {
-                phase = MatchPhase.HALFTIME
-                phaseBanner = "INTERVALO"
-                return
-            } else {
-                if (isKnockout && stats.homeGoals == stats.awayGoals) {
-                    startPenaltyShootout()
-                } else {
-                    phase = MatchPhase.FULLTIME
-                    phaseBanner = "FIM DE JOGO"
+        val isTraining = pitchConfig.mode == MatchMode.TRAINING
+        if (!isTraining) {
+            // Update match clock
+            halfElapsedSec += dt
+            val halfTarget = matchSettings.halfDurationSeconds.toFloat()
+            if (pitchConfig.mode != MatchMode.GOLDEN_GOAL) {
+                if (halfElapsedSec >= halfTarget && stoppageSec == 0f) {
+                    stoppageSec = (2f + random.nextInt(3)).coerceAtMost(5f) * (halfTarget / 45f)
+                    phaseBanner = "+${max(1, (stoppageSec * 45f / halfTarget).roundToInt())} MIN ACRÉSCIMOS"
                 }
-                return
+                if (halfElapsedSec >= halfTarget + stoppageSec) {
+                    if (half == 1) {
+                        phase = MatchPhase.HALFTIME
+                        phaseBanner = "INTERVALO"
+                        emitSound(SoundCue.WHISTLE_END)
+                        return
+                    } else {
+                        if (isKnockout && stats.homeGoals == stats.awayGoals) {
+                            emitSound(SoundCue.WHISTLE)
+                            startPenaltyShootout()
+                        } else {
+                            phase = MatchPhase.FULLTIME
+                            phaseBanner = "FIM DE JOGO"
+                            emitSound(SoundCue.WHISTLE_END)
+                        }
+                        return
+                    }
+                }
             }
         }
 
@@ -378,17 +615,18 @@ class MatchSimulationController(
             awayTactics = awayTactics,
             controlledPlayerId = controlledPlayerId,
             humanPressing = input.press,
-            difficulty = matchSettings.difficulty
+            difficulty = matchSettings.difficulty,
+            pitchConfig = pitchConfig
         )
 
         // Apply movement & actions for all players
         for (p in players) {
             if (p.id == controlledPlayerId) {
-                handleHumanPlayerStep(p, input, dt)
+                handleHumanPlayerStep(p, input, dt, unlimitedStamina = isTraining)
             } else {
                 p.isShielding = false
                 val dec = aiDecisions[p.id] ?: AiDecision(0f, 0f, false)
-                physics.stepPlayerMovement(p, dec.moveX, dec.moveY, dec.sprint, dt)
+                physics.stepPlayerMovement(p, dec.moveX, dec.moveY, dec.sprint, dt, unlimitedStamina = isTraining)
                 if (dec.kick != null && ball.ownerId == p.id) {
                     applyAiKick(p, dec.kick)
                 }
@@ -402,9 +640,18 @@ class MatchSimulationController(
 
         physics.resolvePlayerCollisions(players)
 
-        val postHit = physics.stepBallPhysics(ball, dt)
-        if (postHit != null) {
+        val ballResult = physics.stepBallPhysics(ball, dt)
+        if (ballResult.postHit != null) {
             phaseBanner = "NA TRAVE!"
+            emitSound(SoundCue.POLE)
+            emitSound(SoundCue.CROWD_EXCITE)
+        }
+        if (ballResult.fenceHit) {
+            emitSound(SoundCue.FENCE)
+        }
+        if (ballResult.groundBounced && bounceSoundCooldown <= 0f) {
+            emitSound(SoundCue.BOUNCE)
+            bounceSoundCooldown = 0.16f
         }
 
         // Record ball motion trail when moving fast
@@ -427,6 +674,8 @@ class MatchSimulationController(
                 }
                 events.add(MatchEvent(currentMinute(), gk.side, gk.profile.name, null, MatchEventType.SAVE))
                 phaseBanner = if (parried) "ESPALMOU O GOLEIRO!" else "DEFESA SEGURA!"
+                emitSound(SoundCue.STOP)
+                emitSound(SoundCue.CROWD_EXCITE)
             },
             onTouch = { toucher ->
                 handleBallTouch(toucher)
@@ -448,7 +697,12 @@ class MatchSimulationController(
         checkGoalAndOutOfBounds()
     }
 
-    private fun handleHumanPlayerStep(player: SimPlayer, input: InputState, dt: Float) {
+    private fun handleHumanPlayerStep(
+        player: SimPlayer,
+        input: InputState,
+        dt: Float,
+        unlimitedStamina: Boolean = false
+    ) {
         val hasBall = ball.ownerId == player.id
         var moveX = input.moveX
         var moveY = input.moveY
@@ -483,9 +737,15 @@ class MatchSimulationController(
             moveX = dx / d
             moveY = dy / d
             sprint = d > 3f
+        } else if (controlMode == ControlMode.AUTOMATIC && moveMag < 0.12f && !player.isShielding) {
+            val tactics = if (player.side == TeamSide.HOME) homeTactics else awayTactics
+            val auto = ai.computeAutoAssistDecision(player, ball, players, tactics, matchSettings.difficulty, pitchConfig)
+            moveX = auto.moveX
+            moveY = auto.moveY
+            sprint = sprint || auto.sprint
         }
 
-        physics.stepPlayerMovement(player, moveX, moveY, sprint, dt)
+        physics.stepPlayerMovement(player, moveX, moveY, sprint, dt, unlimitedStamina = unlimitedStamina)
 
         val canKickBall = hasBall || (hypot(ball.x - player.x, ball.y - player.y) < 1.85f && ball.z < 2.2f && player.touchCooldown <= 0f)
         val aimAngle = if (moveMag > 0.2f) {
@@ -497,8 +757,8 @@ class MatchSimulationController(
         if (canKickBall) {
             when {
                 input.shootAction != null -> {
-                    val oppGoalX = if (player.side == TeamSide.HOME) PitchConstants.HALF_LENGTH else -PitchConstants.HALF_LENGTH
-                    val goalBiasY = (sin(aimAngle) * 3.4f).coerceIn(-3.3f, 3.3f)
+                    val oppGoalX = if (player.side == TeamSide.HOME) pitchConfig.halfLength else -pitchConfig.halfLength
+                    val goalBiasY = (sin(aimAngle) * (pitchConfig.halfGoalWidth * 0.9f)).coerceIn(-pitchConfig.halfGoalWidth + 0.3f, pitchConfig.halfGoalWidth - 0.3f)
                     val kickType = when {
                         ball.z > 1.25f -> KickType.HEADER
                         ball.z in 0.45f..1.25f -> KickType.VOLLEY
@@ -514,7 +774,8 @@ class MatchSimulationController(
                         else -> Unit
                     }
                     physics.executeKick(player, ball, kickType, oppGoalX, goalBiasY, input.shootAction.power, input.shootAction.finesse)
-                    recordShot(player.side, abs(goalBiasY) < PitchConstants.HALF_GOAL_WIDTH + 0.5f)
+                    emitSound(SoundCue.KICK)
+                    recordShot(player.side, abs(goalBiasY) < pitchConfig.halfGoalWidth + 0.5f)
                 }
                 input.passAction != null -> {
                     val target = findDirectedTeammate(player, aimAngle, input.passAction.power)
@@ -529,6 +790,7 @@ class MatchSimulationController(
                         snapshotOffsideOnPass(player)
                         physics.executeKick(player, ball, KickType.PASS, tx, ty, input.passAction.power)
                     }
+                    emitSound(SoundCue.KICK)
                     player.giveAndGoTimer = 1.9f
                     recordPassAttempt(player.side)
                 }
@@ -539,10 +801,11 @@ class MatchSimulationController(
                     val ty = if (target != null) target.y + target.vy * 0.4f else player.y + sin(aimAngle) * 24f
                     snapshotOffsideOnPass(player)
                     physics.executeKick(player, ball, KickType.THROUGH_BALL, tx, ty, input.throughAction.power)
+                    emitSound(SoundCue.KICK)
                     recordPassAttempt(player.side)
                 }
                 input.crossAction != null -> {
-                    val oppGoalX = if (player.side == TeamSide.HOME) PitchConstants.HALF_LENGTH - 11f else -PitchConstants.HALF_LENGTH + 11f
+                    val oppGoalX = if (player.side == TeamSide.HOME) pitchConfig.halfLength - 9f else -pitchConfig.halfLength + 9f
                     val striker = players.firstOrNull {
                         it.side == player.side && it.id != player.id && it.role != PositionRole.GK &&
                             abs(it.x - oppGoalX) < 16f
@@ -552,6 +815,7 @@ class MatchSimulationController(
                     val crossType = if (input.crossAction.power < 0.45f) KickType.LOW_CROSS else KickType.CROSS
                     snapshotOffsideOnPass(player)
                     physics.executeKick(player, ball, crossType, tx, ty, input.crossAction.power)
+                    emitSound(SoundCue.KICK)
                     recordPassAttempt(player.side)
                 }
             }
@@ -570,9 +834,10 @@ class MatchSimulationController(
             snapshotOffsideOnPass(player)
             recordPassAttempt(player.side)
         } else if (cmd.type in listOf(KickType.SHOT, KickType.CHIP_SHOT, KickType.LOW_DRIVEN_SHOT, KickType.VOLLEY)) {
-            recordShot(player.side, abs(cmd.targetY) < PitchConstants.HALF_GOAL_WIDTH + 0.4f)
+            recordShot(player.side, abs(cmd.targetY) < pitchConfig.halfGoalWidth + 0.4f)
         }
         physics.executeKick(player, ball, cmd.type, cmd.targetX, cmd.targetY, cmd.power, cmd.finesse)
+        emitSound(SoundCue.KICK)
     }
 
     private fun snapshotOffsideOnPass(passer: SimPlayer) {
@@ -716,13 +981,14 @@ class MatchSimulationController(
         }
 
         // Penalty if foul happened inside offender's own penalty area
-        val insideOffenderBox = abs(victim.y) <= PitchConstants.HALF_PENALTY_AREA_WIDTH &&
+        val insideOffenderBox = abs(victim.y) <= pitchConfig.halfPenaltyAreaWidth &&
             if (offender.side == TeamSide.HOME) {
-                victim.x <= -PitchConstants.HALF_LENGTH + PitchConstants.PENALTY_AREA_LENGTH
+                victim.x <= -pitchConfig.halfLength + pitchConfig.penaltyAreaLength
             } else {
-                victim.x >= PitchConstants.HALF_LENGTH - PitchConstants.PENALTY_AREA_LENGTH
+                victim.x >= pitchConfig.halfLength - pitchConfig.penaltyAreaLength
             }
 
+        emitSound(SoundCue.WHISTLE)
         if (insideOffenderBox) {
             setupPenaltySpot(victim.side, isShootout = false)
         } else {
@@ -732,18 +998,30 @@ class MatchSimulationController(
 
     private fun checkGoalAndOutOfBounds() {
         // 1. Goal check
-        if (abs(ball.y) < PitchConstants.HALF_GOAL_WIDTH && ball.z < PitchConstants.GOAL_HEIGHT) {
-            if (ball.x > PitchConstants.HALF_LENGTH + 0.15f) {
+        if (abs(ball.y) < pitchConfig.halfGoalWidth && ball.z < pitchConfig.goalHeight) {
+            if (ball.x > pitchConfig.halfLength + 0.15f) {
                 onGoalScored(TeamSide.HOME)
                 return
-            } else if (ball.x < -PitchConstants.HALF_LENGTH - 0.15f) {
+            } else if (ball.x < -pitchConfig.halfLength - 0.15f) {
                 onGoalScored(TeamSide.AWAY)
                 return
             }
         }
 
+        // In Training mode, any out-of-bounds resets quickly to the current drill
+        if (pitchConfig.mode == MatchMode.TRAINING) {
+            if (abs(ball.x) > pitchConfig.halfLength + 0.35f || abs(ball.y) > pitchConfig.halfWidth + 0.35f) {
+                setupTrainingDrill(trainingDrill)
+            }
+            return
+        }
+
+        // Street Soccer has cage walls handled inside PhysicsEngine
+        if (pitchConfig.hasPerimeterWalls) return
+
         // 2. Endlines (Corner vs Goal Kick)
-        if (ball.x > PitchConstants.HALF_LENGTH + 0.3f || ball.x < -PitchConstants.HALF_LENGTH - 0.3f) {
+        if (ball.x > pitchConfig.halfLength + 0.3f || ball.x < -pitchConfig.halfLength - 0.3f) {
+            emitSound(SoundCue.WHISTLE)
             val endSide = if (ball.x > 0f) TeamSide.AWAY else TeamSide.HOME // defending team of that goal
             val lastSide = ball.lastTouchSide ?: endSide
             if (lastSide == endSide) {
@@ -752,8 +1030,8 @@ class MatchSimulationController(
                 stats = if (atkSide == TeamSide.HOME) stats.copy(homeCorners = stats.homeCorners + 1) else stats.copy(awayCorners = stats.awayCorners + 1)
                 phase = MatchPhase.CORNER_KICK
                 restartSide = atkSide
-                restartX = if (ball.x > 0f) PitchConstants.HALF_LENGTH - 0.4f else -PitchConstants.HALF_LENGTH + 0.4f
-                restartY = if (ball.y > 0f) PitchConstants.HALF_WIDTH - 0.4f else -PitchConstants.HALF_WIDTH + 0.4f
+                restartX = if (ball.x > 0f) pitchConfig.halfLength - 0.4f else -pitchConfig.halfLength + 0.4f
+                restartY = if (ball.y > 0f) pitchConfig.halfWidth - 0.4f else -pitchConfig.halfWidth + 0.4f
                 placeBallAtRestart(restartX, restartY)
                 phaseTimer = 1.2f
                 phaseBanner = "ESCANTEIO"
@@ -761,8 +1039,8 @@ class MatchSimulationController(
                 // Goal kick for defending team
                 phase = MatchPhase.GOAL_KICK
                 restartSide = endSide
-                restartX = if (endSide == TeamSide.HOME) -PitchConstants.HALF_LENGTH + 5.5f else PitchConstants.HALF_LENGTH - 5.5f
-                restartY = if (ball.y > 0f) 4.5f else -4.5f
+                restartX = if (endSide == TeamSide.HOME) -pitchConfig.halfLength + pitchConfig.goalAreaLength else pitchConfig.halfLength - pitchConfig.goalAreaLength
+                restartY = if (ball.y > 0f) 4.0f else -4.0f
                 placeBallAtRestart(restartX, restartY)
                 phaseTimer = 1.1f
                 phaseBanner = "TIRO DE META"
@@ -771,12 +1049,13 @@ class MatchSimulationController(
         }
 
         // 3. Touchlines (Throw-in)
-        if (abs(ball.y) > PitchConstants.HALF_WIDTH + 0.3f) {
+        if (abs(ball.y) > pitchConfig.halfWidth + 0.3f) {
+            emitSound(SoundCue.WHISTLE)
             val throwSide = (ball.lastTouchSide ?: TeamSide.HOME).opposite()
             phase = MatchPhase.THROW_IN
             restartSide = throwSide
-            restartX = ball.x.coerceIn(-PitchConstants.HALF_LENGTH + 1.5f, PitchConstants.HALF_LENGTH - 1.5f)
-            restartY = if (ball.y > 0f) PitchConstants.HALF_WIDTH - 0.2f else -PitchConstants.HALF_WIDTH + 0.2f
+            restartX = ball.x.coerceIn(-pitchConfig.halfLength + 1.5f, pitchConfig.halfLength - 1.5f)
+            restartY = if (ball.y > 0f) pitchConfig.halfWidth - 0.2f else -pitchConfig.halfWidth + 0.2f
             placeBallAtRestart(restartX, restartY)
             phaseTimer = 1.0f
             phaseBanner = "LATERAL"
@@ -786,6 +1065,8 @@ class MatchSimulationController(
     private fun onGoalScored(scoringSide: TeamSide) {
         ball.netRippleTimer = 1.25f
         ball.netRippleSide = scoringSide.opposite()
+        emitSound(SoundCue.CROWD_GOAL)
+        emitSound(SoundCue.WHISTLE)
 
         val scorerId = if (scoringSide == TeamSide.HOME) {
             players.find { it.id == ball.lastTouchPlayerId && it.side == TeamSide.HOME }?.id ?: lastHomeToucherId
@@ -809,7 +1090,7 @@ class MatchSimulationController(
         lastScorerText = "$scorerName ${currentMinute()}'"
         phaseBanner = "GOOOOL! $scorerName"
         phase = MatchPhase.GOAL_CELEBRATION
-        phaseTimer = 1.25f
+        phaseTimer = if (pitchConfig.mode == MatchMode.TRAINING) 0.75f else 1.25f
         isReplayActive = false
         restartSide = scoringSide.opposite()
     }
@@ -825,12 +1106,25 @@ class MatchSimulationController(
 
         for (p in players) {
             if (p.isSentOff) continue
-            val formation = if (p.side == TeamSide.HOME) homeFormation else awayFormation
-            val slot = formation.slots.getOrElse(p.slotIndex) { formation.slots.last() }
-            val rawX = if (p.side == TeamSide.HOME) slot.baseX else (1f - slot.baseX)
-            val rawY = if (p.side == TeamSide.HOME) slot.baseY else (1f - slot.baseY)
-            var px = (rawX - 0.5f) * PitchConstants.PITCH_LENGTH
-            val py = (rawY - 0.5f) * PitchConstants.PITCH_WIDTH
+            val (rawX, rawY) = if (pitchConfig.teamSize == 5) {
+                val slots5 = listOf(
+                    0.06f to 0.50f,
+                    0.28f to 0.50f,
+                    0.48f to 0.28f,
+                    0.48f to 0.72f,
+                    0.74f to 0.50f
+                )
+                val base = slots5.getOrElse(p.slotIndex) { 0.48f to 0.50f }
+                if (p.side == TeamSide.HOME) base else (1f - base.first) to (1f - base.second)
+            } else {
+                val formation = if (p.side == TeamSide.HOME) homeFormation else awayFormation
+                val slot = formation.slots.getOrElse(p.slotIndex) { formation.slots.last() }
+                val rx = if (p.side == TeamSide.HOME) slot.baseX else (1f - slot.baseX)
+                val ry = if (p.side == TeamSide.HOME) slot.baseY else (1f - slot.baseY)
+                rx to ry
+            }
+            var px = (rawX - 0.5f) * pitchConfig.pitchLength
+            val py = (rawY - 0.5f) * pitchConfig.pitchWidth
             // Keep everyone in their own half
             px = if (p.side == TeamSide.HOME) px.coerceAtMost(-1.8f) else px.coerceAtLeast(1.8f)
             if (p.side == kickoffSide && p.role == PositionRole.ST) {
@@ -850,8 +1144,8 @@ class MatchSimulationController(
     private fun triggerFreeKick(awardedSide: TeamSide, x: Float, y: Float, banner: String) {
         phase = MatchPhase.FREE_KICK
         restartSide = awardedSide
-        restartX = x.coerceIn(-PitchConstants.HALF_LENGTH + 3f, PitchConstants.HALF_LENGTH - 3f)
-        restartY = y.coerceIn(-PitchConstants.HALF_WIDTH + 2f, PitchConstants.HALF_WIDTH - 2f)
+        restartX = x.coerceIn(-pitchConfig.halfLength + 3f, pitchConfig.halfLength - 3f)
+        restartY = y.coerceIn(-pitchConfig.halfWidth + 2f, pitchConfig.halfWidth - 2f)
         placeBallAtRestart(restartX, restartY)
         phaseTimer = 1.15f
         phaseBanner = banner
@@ -860,18 +1154,21 @@ class MatchSimulationController(
     private fun setupPenaltySpot(takingSide: TeamSide, isShootout: Boolean) {
         phase = if (isShootout) MatchPhase.PENALTY_SHOOTOUT else MatchPhase.PENALTY_KICK
         restartSide = takingSide
-        val goalX = if (takingSide == TeamSide.HOME) PitchConstants.HALF_LENGTH else -PitchConstants.HALF_LENGTH
+        val goalX = if (takingSide == TeamSide.HOME) pitchConfig.halfLength else -pitchConfig.halfLength
         val dir = if (takingSide == TeamSide.HOME) 1f else -1f
-        restartX = goalX - dir * 11f
+        restartX = goalX - dir * pitchConfig.penaltySpotDist
         restartY = 0f
         placeBallAtRestart(restartX, 0f)
-        phaseTimer = 1.4f
+        phaseTimer = if (isShootout && takingSide == humanSide) 2.2f else 1.4f
         shootoutKickReady = true
-        phaseBanner = if (isShootout) "DISPUTA DE PÊNALTIS" else "PÊNALTI!"
+        phaseBanner = if (isShootout) {
+            if (takingSide == humanSide) "SUA COBRANÇA (CHUTE!)" else "DEFENDA COM O GOLEIRO!"
+        } else "PÊNALTI!"
 
-        // Place taker, GK, and push everyone else outside penalty box
-        val taker = players.filter { it.side == takingSide && !it.isSentOff && it.role != PositionRole.GK }
-            .maxByOrNull { it.profile.attributes.shooting }
+        val rankedTakers = players.filter { it.side == takingSide && !it.isSentOff && it.role != PositionRole.GK }
+            .sortedByDescending { it.profile.attributes.shooting }
+        val kickIndex = if (takingSide == TeamSide.HOME) shootoutHomeResults.size else shootoutAwayResults.size
+        val taker = if (rankedTakers.isNotEmpty()) rankedTakers[kickIndex % rankedTakers.size] else null
         val gk = players.firstOrNull { it.side == takingSide.opposite() && it.role == PositionRole.GK }
 
         if (taker != null) {
@@ -879,6 +1176,7 @@ class MatchSimulationController(
             taker.y = 0f
             taker.vx = 0f
             taker.vy = 0f
+            taker.animState = AnimationState.IDLE
             taker.facingAngle = if (takingSide == TeamSide.HOME) 0f else PI.toFloat()
             if (takingSide == humanSide && playerCareerLockId == null) {
                 controlledPlayerId = taker.id
@@ -889,16 +1187,21 @@ class MatchSimulationController(
             gk.y = 0f
             gk.vx = 0f
             gk.vy = 0f
+            gk.animState = AnimationState.IDLE
             gk.facingAngle = if (takingSide == TeamSide.HOME) PI.toFloat() else 0f
+            if (isShootout && takingSide != humanSide && playerCareerLockId == null) {
+                controlledPlayerId = gk.id
+            }
         }
         for (p in players) {
             if (p.id != taker?.id && p.id != gk?.id && !p.isSentOff) {
-                p.x = goalX - dir * (PitchConstants.PENALTY_AREA_LENGTH + 3.5f + (p.slotIndex % 4) * 2.5f)
-                p.y = ((p.slotIndex - 5) * 4.2f).coerceIn(-25f, 25f)
+                p.x = goalX - dir * (pitchConfig.penaltyAreaLength + 3.5f + (p.slotIndex % 4) * 2.5f)
+                p.y = ((p.slotIndex - 5) * 4.0f).coerceIn(-pitchConfig.halfWidth + 3f, pitchConfig.halfWidth - 3f)
                 p.vx = 0f
                 p.vy = 0f
             }
         }
+        emitSound(SoundCue.WHISTLE)
     }
 
     private fun handleSetPiecePhase(dt: Float, input: InputState) {
@@ -910,6 +1213,10 @@ class MatchSimulationController(
             taker.y = restartY
             taker.vx = 0f
             taker.vy = 0f
+            if (phase == MatchPhase.THROW_IN) {
+                taker.animState = AnimationState.THROW_IN
+                taker.facingAngle = if (restartY < 0f) (PI / 2f).toFloat() else (-PI / 2f).toFloat()
+            }
             if (restartSide == humanSide && playerCareerLockId == null) {
                 controlledPlayerId = taker.id
             }
@@ -942,6 +1249,7 @@ class MatchSimulationController(
                 }
                 val kickType = if (phase == MatchPhase.CORNER_KICK) KickType.CROSS else KickType.PASS
                 physics.executeKick(taker, ball, kickType, aimX, aimY, 0.72f)
+                emitSound(SoundCue.KICK)
                 recordPassAttempt(restartSide)
             }
             phase = MatchPhase.LIVE
@@ -952,54 +1260,69 @@ class MatchSimulationController(
     private fun handlePenaltyPhase(dt: Float, input: InputState) {
         val isShootout = phase == MatchPhase.PENALTY_SHOOTOUT
         val takingSide = restartSide
-        val dir = if (takingSide == TeamSide.HOME) 1f else -1f
-        val goalX = if (takingSide == TeamSide.HOME) PitchConstants.HALF_LENGTH else -PitchConstants.HALF_LENGTH
+        val goalX = if (takingSide == TeamSide.HOME) pitchConfig.halfLength else -pitchConfig.halfLength
 
-        val taker = players.filter { it.side == takingSide && !it.isSentOff && it.role != PositionRole.GK }
-            .maxByOrNull { it.profile.attributes.shooting }
+        val rankedTakers = players.filter { it.side == takingSide && !it.isSentOff && it.role != PositionRole.GK }
+            .sortedByDescending { it.profile.attributes.shooting }
+        val kickIndex = if (takingSide == TeamSide.HOME) shootoutHomeResults.size else shootoutAwayResults.size
+        val taker = if (rankedTakers.isNotEmpty()) rankedTakers[kickIndex % rankedTakers.size] else null
         val gk = players.firstOrNull { it.side == takingSide.opposite() && it.role == PositionRole.GK }
 
         if (shootoutKickReady) {
             phaseTimer -= dt
-            val humanShoot = takingSide == humanSide && input.shootAction != null
+            val humanShoot = takingSide == humanSide && (input.shootAction != null || input.passAction != null)
             val aiReady = (takingSide != humanSide || !isShootout) && phaseTimer <= 0f
 
-            if (humanShoot || aiReady || (isShootout && phaseTimer <= -1.2f)) {
+            if (humanShoot || aiReady || (isShootout && phaseTimer <= -2.6f)) {
                 shootoutKickReady = false
                 if (taker != null) {
-                    val aimY = if (humanShoot && abs(input.moveY) > 0.15f) {
-                        (input.moveY * 3.3f).coerceIn(-3.3f, 3.3f)
+                    val rawPower = input.shootAction?.power ?: input.passAction?.power ?: (0.76f + random.nextFloat() * 0.2f)
+                    val aimLimit = pitchConfig.halfGoalWidth - 0.35f
+                    val aimY = if (humanShoot && abs(input.moveY) > 0.12f) {
+                        (input.moveY * aimLimit).coerceIn(-aimLimit, aimLimit)
+                    } else if (humanShoot) {
+                        0f
                     } else {
-                        if (random.nextBoolean()) 2.7f else -2.7f
+                        (if (random.nextBoolean()) 1f else -1f) * (aimLimit * (0.65f + random.nextFloat() * 0.28f))
                     }
-                    val power = input.shootAction?.power ?: (0.76f + random.nextFloat() * 0.2f)
-                    physics.executeKick(taker, ball, KickType.SHOT, goalX, aimY, power, finesse = true)
+                    physics.executeKick(taker, ball, KickType.SHOT, goalX, aimY, rawPower, finesse = true)
+                    emitSound(SoundCue.KICK)
                     recordShot(takingSide, true)
                 }
                 if (gk != null) {
-                    val diveDir = if (takingSide.opposite() == humanSide && abs(input.moveY) > 0.2f) {
-                        sign(input.moveY)
+                    val diveDir = if (takingSide.opposite() == humanSide) {
+                        when {
+                            abs(input.moveY) > 0.15f -> sign(input.moveY)
+                            input.standTackleRequested || input.slideTackleRequested -> 0f
+                            else -> if (random.nextBoolean()) 0.7f else -0.7f
+                        }
                     } else {
-                        if (random.nextBoolean()) 1f else -1f
+                        val aiGuess = random.nextFloat()
+                        when {
+                            aiGuess < 0.42f -> 1f
+                            aiGuess < 0.84f -> -1f
+                            else -> 0f
+                        }
                     }
-                    gk.vy = diveDir * 6.2f
+                    gk.vy = diveDir * 6.4f
                     gk.animState = AnimationState.GK_DIVE
                     gk.animTimer = 0.65f
                 }
-                phaseTimer = 1.8f
+                phaseTimer = 1.9f
             }
             return
         }
 
         // Ball is in flight during penalty!
         if (gk != null) {
-            gk.y = (gk.y + gk.vy * dt).coerceIn(-PitchConstants.HALF_GOAL_WIDTH, PitchConstants.HALF_GOAL_WIDTH)
+            gk.y = (gk.y + gk.vy * dt).coerceIn(-pitchConfig.halfGoalWidth, pitchConfig.halfGoalWidth)
             gk.vy *= exp(-2.5f * dt)
-            // GK save collision check
-            if (hypot(ball.x - gk.x, ball.y - gk.y) < 1.35f && ball.z < 2.3f) {
+            if (hypot(ball.x - gk.x, ball.y - gk.y) < 1.38f && ball.z < 2.3f) {
                 ball.vx = -ball.vx * 0.4f
                 ball.vy = (ball.y - gk.y) * 5f
                 ball.vz = 2.5f
+                emitSound(SoundCue.STOP)
+                emitSound(SoundCue.CROWD_EXCITE)
                 if (isShootout) {
                     finishShootoutKick(scored = false)
                 } else {
@@ -1010,13 +1333,20 @@ class MatchSimulationController(
             }
         }
 
-        physics.stepBallPhysics(ball, dt)
-        val scored = abs(ball.y) < PitchConstants.HALF_GOAL_WIDTH &&
-            ((takingSide == TeamSide.HOME && ball.x > PitchConstants.HALF_LENGTH) ||
-                (takingSide == TeamSide.AWAY && ball.x < -PitchConstants.HALF_LENGTH))
+        val ballRes = physics.stepBallPhysics(ball, dt)
+        if (ballRes.postHit != null) {
+            emitSound(SoundCue.POLE)
+            emitSound(SoundCue.CROWD_EXCITE)
+        }
+        val scored = abs(ball.y) < pitchConfig.halfGoalWidth &&
+            ((takingSide == TeamSide.HOME && ball.x > pitchConfig.halfLength) ||
+                (takingSide == TeamSide.AWAY && ball.x < -pitchConfig.halfLength))
 
         if (scored) {
             if (isShootout) {
+                ball.netRippleTimer = 1.1f
+                ball.netRippleSide = takingSide.opposite()
+                emitSound(SoundCue.CROWD_GOAL)
                 finishShootoutKick(scored = true)
             } else {
                 onGoalScored(takingSide)
@@ -1038,8 +1368,14 @@ class MatchSimulationController(
     private fun finishShootoutKick(scored: Boolean) {
         if (shootoutTurnSide == TeamSide.HOME) {
             shootoutHomeResults.add(scored)
+            if (scored && pitchConfig.mode == MatchMode.SHOOTOUT) {
+                stats = stats.copy(homeGoals = stats.homeGoals + 1)
+            }
         } else {
             shootoutAwayResults.add(scored)
+            if (scored && pitchConfig.mode == MatchMode.SHOOTOUT) {
+                stats = stats.copy(awayGoals = stats.awayGoals + 1)
+            }
         }
         phaseBanner = if (scored) "GOL DE PÊNALTI!" else "PERDEU!"
 
@@ -1060,6 +1396,7 @@ class MatchSimulationController(
         if (decided) {
             phase = MatchPhase.FULLTIME
             phaseBanner = if (hGoals > aGoals) "${homeClub.shortName} VENCE NOS PÊNALTIS!" else "${awayClub.shortName} VENCE NOS PÊNALTIS!"
+            emitSound(SoundCue.WHISTLE_END)
             return
         }
 
@@ -1137,7 +1474,7 @@ class MatchSimulationController(
         return (if (half == 1) halfMin else 45 + halfMin).coerceIn(1, 95)
     }
 
-    private fun buildSnapshot(): MatchSnapshot {
+    private fun buildSnapshot(soundCues: List<SoundCue> = emptyList()): MatchSnapshot {
         val halfTarget = matchSettings.halfDurationSeconds.toFloat().coerceAtLeast(30f)
         val baseMin = ((halfElapsedSec.coerceAtMost(halfTarget) / halfTarget) * 45f).toInt()
         val displayMin = if (half == 1) baseMin else 45 + baseMin
@@ -1202,7 +1539,10 @@ class MatchSimulationController(
             shootoutHomeResults = shootoutHomeResults.toList(),
             shootoutAwayResults = shootoutAwayResults.toList(),
             shootoutTurnSide = shootoutTurnSide,
-            playerCareerLockId = playerCareerLockId
+            playerCareerLockId = playerCareerLockId,
+            pitchConfig = pitchConfig,
+            trainingDrill = trainingDrill,
+            soundCues = soundCues
         )
     }
 

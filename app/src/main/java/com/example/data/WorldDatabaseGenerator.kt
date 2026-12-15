@@ -70,7 +70,7 @@ object WorldDatabaseGenerator {
         )
         itSpecs.forEach { clubs.add(buildClub(it, "calcio_doro", rng)) }
 
-        // 5. Seleções Nacionais (8 National Teams)
+        // 5. Seleções Nacionais (16 National Teams)
         val natSpecs = listOf(
             ClubSpec("nat_bra", "Brasil", "BRA", "Brasil", 88, 0xFFFACC15, 0xFF16A34A, KitPattern.SOLID, Formation.F433, "Estádio Nacional", "Brasília", 72000, CrestShape.SHIELD, CrestSymbol.STAR, true),
             ClubSpec("nat_arg", "Argentina", "ARG", "Argentina", 88, 0xFF38BDF8, 0xFFFFFFFF, KitPattern.VERTICAL_STRIPES, Formation.F433, "Monumental Sul", "Buenos Aires", 83000, CrestShape.SHIELD, CrestSymbol.CROWN, true),
@@ -79,7 +79,15 @@ object WorldDatabaseGenerator {
             ClubSpec("nat_esp", "Espanha", "ESP", "Espanha", 87, 0xFFDC2626, 0xFFFACC15, KitPattern.SOLID, Formation.F433, "Arena Roja", "Madri", 75000, CrestShape.SHIELD, CrestSymbol.CROWN, true),
             ClubSpec("nat_ger", "Alemanha", "GER", "Alemanha", 85, 0xFFFFFFFF, 0xFF0F172A, KitPattern.SASH, Formation.F4231, "Olympia Arena", "Berlim", 74000, CrestShape.CIRCLE, CrestSymbol.EAGLE, true),
             ClubSpec("nat_por", "Portugal", "POR", "Portugal", 85, 0xFFB91C1C, 0xFF15803D, KitPattern.SOLID, Formation.F433, "Estádio Atlântico", "Lisboa", 65000, CrestShape.SHIELD, CrestSymbol.STAR, true),
-            ClubSpec("nat_ita", "Itália", "ITA", "Itália", 84, 0xFF2563EB, 0xFFFFFFFF, KitPattern.SOLID, Formation.F352, "Stadio Azzurro", "Roma", 70000, CrestShape.SHIELD, CrestSymbol.STAR, true)
+            ClubSpec("nat_ita", "Itália", "ITA", "Itália", 84, 0xFF2563EB, 0xFFFFFFFF, KitPattern.SOLID, Formation.F352, "Stadio Azzurro", "Roma", 70000, CrestShape.SHIELD, CrestSymbol.STAR, true),
+            ClubSpec("nat_ned", "Holanda", "NED", "Holanda", 84, 0xFFF97316, 0xFFFFFFFF, KitPattern.SOLID, Formation.F433, "Arena Oranje", "Amsterdã", 55000, CrestShape.CIRCLE, CrestSymbol.LION, true),
+            ClubSpec("nat_uru", "Uruguai", "URU", "Uruguai", 83, 0xFF38BDF8, 0xFF0F172A, KitPattern.SOLID, Formation.F442, "Centenário Sul", "Montevidéu", 60000, CrestShape.SHIELD, CrestSymbol.STAR, true),
+            ClubSpec("nat_col", "Colômbia", "COL", "Colômbia", 82, 0xFFFACC15, 0xFF1E3A8A, KitPattern.HOOPS, Formation.F4231, "Arena Caribe", "Barranquilla", 46000, CrestShape.CIRCLE, CrestSymbol.EAGLE, true),
+            ClubSpec("nat_bel", "Bélgica", "BEL", "Bélgica", 83, 0xFFB91C1C, 0xFFFACC15, KitPattern.SOLID, Formation.F343, "Estádio Real", "Bruxelas", 50000, CrestShape.SHIELD, CrestSymbol.CROWN, true),
+            ClubSpec("nat_cro", "Croácia", "CRO", "Croácia", 82, 0xFFEF4444, 0xFFFFFFFF, KitPattern.HOOPS, Formation.F433, "Arena Adriática", "Zagreb", 35000, CrestShape.SHIELD, CrestSymbol.CROWN, true),
+            ClubSpec("nat_jpn", "Japão", "JPN", "Japão", 80, 0xFF1D4ED8, 0xFFFFFFFF, KitPattern.SASH, Formation.F4231, "Tokyo Dome", "Tóquio", 68000, CrestShape.CIRCLE, CrestSymbol.BOLT, true),
+            ClubSpec("nat_mex", "México", "MEX", "México", 79, 0xFF15803D, 0xFFDC2626, KitPattern.SOLID, Formation.F433, "Azteca Sul", "Cidade do México", 87000, CrestShape.SHIELD, CrestSymbol.EAGLE, true),
+            ClubSpec("nat_usa", "Estados Unidos", "USA", "Estados Unidos", 79, 0xFFF8FAFC, 0xFF1D4ED8, KitPattern.SASH, Formation.F433, "Liberty Bowl", "Nova York", 68000, CrestShape.SHIELD, CrestSymbol.STAR, true)
         )
         natSpecs.forEach { clubs.add(buildClub(it, "nations_cup", rng)) }
 
@@ -188,6 +196,15 @@ object WorldDatabaseGenerator {
             pattern = KitPattern.SOLID
         )
 
+        val stadiumSurfaces = listOf(
+            PitchSurface.FIELD_4,
+            PitchSurface.FIELD_1,
+            PitchSurface.FIELD_2,
+            PitchSurface.FIELD_3,
+            PitchSurface.FIELD_5
+        )
+        val assignedSurface = stadiumSurfaces[(spec.id.hashCode().let { if (it < 0) -it else it }) % stadiumSurfaces.size]
+
         return Club(
             id = spec.id,
             name = spec.name,
@@ -212,7 +229,8 @@ object WorldDatabaseGenerator {
                 city = spec.city,
                 capacity = spec.capacity,
                 turfTintLightArgb = turfL,
-                turfTintDarkArgb = turfD
+                turfTintDarkArgb = turfD,
+                surface = assignedSurface
             ),
             budget = (spec.reputation - 55).coerceAtLeast(5) * 2_400_000L,
             reputation = spec.reputation,

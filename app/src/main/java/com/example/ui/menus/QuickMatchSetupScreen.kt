@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -21,12 +20,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.MatchMode
+import com.example.engine.PitchConfig
 import com.example.model.*
 import com.example.ui.theme.*
 
 @Composable
 fun QuickMatchSetupScreen(
     clubs: List<Club>,
+    initialMode: MatchMode = MatchMode.STANDARD,
     onBack: () -> Unit,
     onKickoff: (
         home: Club,
@@ -37,11 +39,25 @@ fun QuickMatchSetupScreen(
         formation: Formation,
         mentality: TacticalMentality,
         tactics: TeamTactics,
-        isKnockout: Boolean
+        isKnockout: Boolean,
+        pitchConfig: PitchConfig
     ) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
+
+    var selectedMode by remember(initialMode) {
+        mutableStateOf(if (initialMode == MatchMode.TRAINING) MatchMode.STANDARD else initialMode)
+    }
+    var selectedSurface by remember(initialMode) {
+        mutableStateOf(
+            when (initialMode) {
+                MatchMode.BEACH -> PitchSurface.BEACH
+                MatchMode.STREET -> PitchSurface.STREET
+                else -> clubs.first().stadium.surface
+            }
+        )
+    }
 
     var selectedLeague by remember { mutableStateOf("liga_atlantica") }
     val leagueOptions = listOf(
@@ -65,6 +81,21 @@ fun QuickMatchSetupScreen(
 
     val filteredClubs = remember(selectedLeague, clubs) { clubs.filter { it.leagueId == selectedLeague } }
     val stadiums = remember(clubs) { clubs.map { it.stadium }.distinctBy { it.name }.take(8) }
+    val modeChoices = listOf(
+        MatchMode.STANDARD,
+        MatchMode.FRIENDLY,
+        MatchMode.GOLDEN_GOAL,
+        MatchMode.SHOOTOUT,
+        MatchMode.BEACH,
+        MatchMode.STREET
+    )
+    val standardSurfaces = listOf(
+        PitchSurface.FIELD_1,
+        PitchSurface.FIELD_2,
+        PitchSurface.FIELD_3,
+        PitchSurface.FIELD_4,
+        PitchSurface.FIELD_5
+    )
 
     Column(
         modifier = modifier
@@ -72,7 +103,18 @@ fun QuickMatchSetupScreen(
             .background(StadiumObsidian)
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        ScreenTopBar(title = "PARTIDA RÁPIDA", subtitle = "Configure clubes, kits e tática", onBack = onBack)
+        ScreenTopBar(
+            title = when (selectedMode) {
+                MatchMode.FRIENDLY -> "AMISTOSO 11v11"
+                MatchMode.GOLDEN_GOAL -> "GOL DE OURO"
+                MatchMode.SHOOTOUT -> "DISPUTA DE PÊNALTIS"
+                MatchMode.BEACH -> "BEACH SOCCER 5v5"
+                MatchMode.STREET -> "STREET SOCCER 5v5"
+                else -> "PARTIDA RÁPIDA"
+            },
+            subtitle = "Configure modo, arena, kits e tática",
+            onBack = onBack
+        )
 
         Column(
             modifier = Modifier
@@ -81,6 +123,25 @@ fun QuickMatchSetupScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Mode Picker (Partida Rápida, Amistoso, Beach, Street)
+            Text("Modo de Jogo", style = MaterialTheme.typography.titleMedium, color = ElectricLime)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(modeChoices) { mode ->
+                    FilterChip(
+                        selected = selectedMode == mode,
+                        onClick = {
+                            selectedMode = mode
+                            selectedSurface = when (mode) {
+                                MatchMode.BEACH -> PitchSurface.BEACH
+                                MatchMode.STREET -> PitchSurface.STREET
+                                else -> if (selectedSurface.isCompact) selectedStadium.surface else selectedSurface
+                            }
+                        },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
+
             // Matchup Header Card
             Row(
                 modifier = Modifier
@@ -92,7 +153,6 @@ fun QuickMatchSetupScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Home team box
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
@@ -119,7 +179,6 @@ fun QuickMatchSetupScreen(
 
                 Text("VS", style = MaterialTheme.typography.headlineMedium, color = TextMuted, modifier = Modifier.padding(horizontal = 8.dp))
 
-                // Away team box
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
@@ -145,7 +204,6 @@ fun QuickMatchSetupScreen(
                 }
             }
 
-            // League filter chips
             Text(
                 text = if (pickingForHome) "Escolha o Clube da Casa:" else "Escolha o Clube Visitante:",
                 style = MaterialTheme.typography.titleMedium,
@@ -161,7 +219,6 @@ fun QuickMatchSetupScreen(
                 }
             }
 
-            // Club Horizontal Picker
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(filteredClubs) { club ->
                     val isSelected = if (pickingForHome) homeClub.id == club.id else awayClub.id == club.id
@@ -178,6 +235,9 @@ fun QuickMatchSetupScreen(
                                     selectedFormation = club.formation
                                     selectedTactics = club.tactics
                                     selectedStadium = club.stadium
+                                    if (!selectedMode.let { it == MatchMode.BEACH || it == MatchMode.STREET }) {
+                                        selectedSurface = club.stadium.surface
+                                    }
                                 } else {
                                     awayClub = club
                                 }
@@ -244,37 +304,44 @@ fun QuickMatchSetupScreen(
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Largura: ${(selectedTactics.offensiveWidth * 100).toInt()}%", fontSize = 11.sp, color = TextSecondary)
-                            Slider(
-                                value = selectedTactics.offensiveWidth,
-                                onValueChange = { selectedTactics = selectedTactics.copy(offensiveWidth = it) },
-                                valueRange = 0.75f..1.25f
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Profundidade: ${(selectedTactics.defensiveDepth * 100).toInt()}%", fontSize = 11.sp, color = TextSecondary)
-                            Slider(
-                                value = selectedTactics.defensiveDepth,
-                                onValueChange = { selectedTactics = selectedTactics.copy(defensiveDepth = it) },
-                                valueRange = 0.75f..1.25f
-                            )
-                        }
-                    }
                 }
             }
 
-            // Stadium & Penalty rule
-            Text("Estádio", style = MaterialTheme.typography.titleMedium, color = Color.White)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(stadiums) { st ->
-                    FilterChip(
-                        selected = selectedStadium.id == st.id,
-                        onClick = { selectedStadium = st },
-                        label = { Text("${st.name} (${st.city})") }
-                    )
+            // Stadium & Pitch Surface Selector
+            if (selectedMode !in listOf(MatchMode.BEACH, MatchMode.STREET)) {
+                Text("Gramado (Stickman 2014)", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(standardSurfaces) { surf ->
+                        FilterChip(
+                            selected = selectedSurface == surf,
+                            onClick = { selectedSurface = surf },
+                            label = { Text(surf.label) }
+                        )
+                    }
                 }
+                Text("Estádio", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(stadiums) { st ->
+                        FilterChip(
+                            selected = selectedStadium.id == st.id,
+                            onClick = {
+                                selectedStadium = st
+                                selectedSurface = st.surface
+                            },
+                            label = { Text("${st.name} (${st.city})") }
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = if (selectedMode == MatchMode.BEACH) {
+                        "Arena Beach Soccer: areia pesada, 5v5 e passes aéreos rápidos."
+                    } else {
+                        "Quadra Street Soccer: 5v5 com paredes de rebote e ritmo intenso."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BroadcastCyan
+                )
             }
 
             Row(
@@ -289,7 +356,6 @@ fun QuickMatchSetupScreen(
             Spacer(Modifier.height(6.dp))
         }
 
-        // Kickoff Footer CTA
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -298,16 +364,24 @@ fun QuickMatchSetupScreen(
         ) {
             Button(
                 onClick = {
+                    val pitchConfig = when (selectedMode) {
+                        MatchMode.BEACH -> PitchConfig.beach()
+                        MatchMode.STREET -> PitchConfig.street()
+                        MatchMode.GOLDEN_GOAL -> PitchConfig.goldenGoal(selectedSurface)
+                        MatchMode.SHOOTOUT -> PitchConfig.shootout(selectedSurface)
+                        else -> PitchConfig.standard(surface = selectedSurface, mode = selectedMode)
+                    }
                     onKickoff(
                         homeClub,
                         awayClub,
                         homeUseAwayKit,
                         awayUseAwayKit,
-                        selectedStadium,
+                        selectedStadium.copy(surface = selectedSurface),
                         selectedFormation,
                         selectedMentality,
                         selectedTactics,
-                        isKnockout
+                        isKnockout,
+                        pitchConfig
                     )
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricLime, contentColor = StadiumObsidian),

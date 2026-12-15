@@ -107,17 +107,18 @@ data class ManagerCareerState(
 
 object CareerEngine {
 
-    fun generateRoundRobinFixtures(clubs: List<Club>): List<LeagueFixture> {
+    fun generateRoundRobinFixtures(clubs: List<Club>, doubleRound: Boolean = true): List<LeagueFixture> {
         if (clubs.size < 2) return emptyList()
         val ids = clubs.map { it.id }.toMutableList()
         if (ids.size % 2 != 0) ids.add("BYE")
         val n = ids.size
         val rounds = n - 1
+        val totalRounds = if (doubleRound) rounds * 2 else rounds
         val fixtures = mutableListOf<LeagueFixture>()
 
-        // Double round-robin (home & away)
+        // Round-robin (single or double home & away)
         val rotating = ids.drop(1).toMutableList()
-        for (r in 0 until rounds * 2) {
+        for (r in 0 until totalRounds) {
             val secondHalf = r >= rounds
             val roundNum = r + 1
             val currentList = listOf(ids.first()) + rotating

@@ -21,6 +21,10 @@ enum class MatchPhase {
 
 enum class MatchEventType { GOAL, YELLOW_CARD, RED_CARD, SUBSTITUTION, SAVE }
 
+enum class SoundCue {
+    KICK, BOUNCE, POLE, FENCE, STOP, CLICK, WHISTLE, WHISTLE_END, CROWD_GOAL, CROWD_EXCITE
+}
+
 data class MatchEvent(
     val minute: Int,
     val side: TeamSide,
@@ -102,5 +106,8 @@ data class MatchSnapshot(
     val shootoutHomeResults: List<Boolean>,
     val shootoutAwayResults: List<Boolean>,
     val shootoutTurnSide: TeamSide,
-    val playerCareerLockId: String? = null
+    val playerCareerLockId: String? = null,
+    val pitchConfig: PitchConfig = PitchConfig(),
+    val trainingDrill: TrainingDrill = TrainingDrill.FREE_ATTACK,
+    val soundCues: List<SoundCue> = emptyList()
 )

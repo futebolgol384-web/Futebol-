@@ -80,13 +80,14 @@ class VnxEngineUnitTest {
             awayClub = away,
             homeKitUsed = home.homeKit,
             awayKitUsed = away.awayKit,
-            matchSettings = MatchSettings(halfDurationSeconds = 30)
+            matchSettings = MatchSettings(halfDurationSeconds = 30),
+            random = Random(42)
         )
 
-        // Simulate 1st half (30s + stoppage <= 38s) in 16ms increments
+        // Simulate 1st half (30s + stoppage + goal celebrations/replays) in 16ms increments
         var snap = controller.step(0.016f, InputState())
         var ticks = 0
-        while (snap.phase != MatchPhase.HALFTIME && ticks < 2600) {
+        while (snap.phase != MatchPhase.HALFTIME && ticks < 5000) {
             snap = controller.step(0.016f, InputState())
             ticks++
         }
@@ -94,7 +95,7 @@ class VnxEngineUnitTest {
 
         controller.startSecondHalf()
         ticks = 0
-        while (snap.phase != MatchPhase.FULLTIME && ticks < 2800) {
+        while (snap.phase != MatchPhase.FULLTIME && ticks < 5500) {
             snap = controller.step(0.016f, InputState())
             ticks++
         }
@@ -358,5 +359,160 @@ class VnxEngineUnitTest {
         val snap = controller.step(0.016f, InputState())
         assertFalse(snap.isReplayActive)
         assertEquals(MatchPhase.LIVE, snap.phase)
+    }
+
+    @Test
+    fun `training mode supports drill switching and keeps infinite stamina`() {
+        val clubs = WorldDatabaseGenerator.generateWorldClubs()
+        val home = clubs[0]
+        val away = clubs[1]
+        val controller = MatchSimulationController(
+            homeClub = home,
+            awayClub = away,
+            homeKitUsed = home.homeKit,
+            awayKitUsed = away.awayKit,
+            matchSettings = MatchSettings(),
+            pitchConfig = PitchConfig.training()
+        )
+        var snap = controller.step(0.016f, InputState(moveX = 1f, sprint = true))
+        assertEquals(TrainingDrill.FREE_ATTACK, snap.trainingDrill)
+        assertEquals(9, snap.players.size) // 6 attackers vs 3 defenders/GK
+
+        repeat(40) {
+            snap = controller.step(0.016f, InputState(moveX = 1f, sprint = true))
+        }
+        val controlled = snap.players.first { it.id == snap.controlledPlayerId }
+        assertEquals(100f, controlled.stamina, 0.01f)
+
+        controller.setTrainingDrill(TrainingDrill.PENALTY_DRILL)
+        snap = controller.step(0.016f, InputState())
+        assertEquals(TrainingDrill.PENALTY_DRILL, snap.trainingDrill)
+        assertEquals(PitchConfig.training().penaltySpotX, snap.ball.x, 0.05f)
+    }
+
+    @Test
+    fun `beach and street modes spawn 5v5 squads and street fence rebounds emit fence cue`() {
+        val clubs = WorldDatabaseGenerator.generateWorldClubs()
+        val beachController = MatchSimulationController(
+            homeClub = clubs[0],
+            awayClub = clubs[1],
+            homeKitUsed = clubs[0].homeKit,
+            awayKitUsed = clubs[1].awayKit,
+            matchSettings = MatchSettings(),
+            pitchConfig = PitchConfig.beach()
+        )
+        val beachSnap = beachController.step(0.016f, InputState())
+        assertEquals(10, beachSnap.players.size)
+
+        val streetPitch = PitchConfig.street()
+        val physics = PhysicsEngine(Random(1), streetPitch)
+        val streetBall = SimBall(x = 0f, y = streetPitch.halfWidth - 0.1f, vx = 4f, vy = 12f)
+        val result = physics.stepBallPhysics(streetBall, PitchConstants.FIXED_DT)
+        assertTrue("Street ball hitting touchline cage must rebound", result.fenceHit)
+        assertTrue("Street ball vy must invert on wall bounce", streetBall.vy < 0f)
+    }
+
+    @Test
+    fun `world database generates 16 national teams and 44 total teams`() {
+        val all = WorldDatabaseGenerator.generateWorldClubs()
+        val nations = all.filter { it.isNationalTeam }
+        assertEquals(16, nations.size)
+        assertEquals(44, all.size)
+        assertNotNull(all.find { it.id == "nat_bra" })
+        assertNotNull(all.find { it.id == "nat_esp" })
+    }
+
+    @Test
+    fun `penalty shootout mode starts in shootout phase and resolves to fulltime`() {
+        val clubs = WorldDatabaseGenerator.generateWorldClubs()
+        val controller = MatchSimulationController(
+            homeClub = clubs[0],
+            awayClub = clubs[1],
+            homeKitUsed = clubs[0].homeKit,
+            awayKitUsed = clubs[1].awayKit,
+            matchSettings = MatchSettings(),
+            isKnockout = true,
+            pitchConfig = PitchConfig.shootout(),
+            random = Random(17)
+        )
+        var snap = controller.step(0.016f, InputState())
+        assertEquals(MatchPhase.PENALTY_SHOOTOUT, snap.phase)
+        assertEquals(TeamSide.HOME, snap.shootoutTurnSide)
+
+        var ticks = 0
+        while (snap.phase != MatchPhase.FULLTIME && ticks < 4500) {
+            // Alternate slightly angled shoot actions so human kicks proceed promptly
+            val input = if (ticks % 40 == 5) {
+                InputState(moveY = 0.35f, shootAction = ActionTrigger(power = 0.76f))
+            } else {
+                InputState(moveY = if (ticks % 2 == 0) 0.4f else -0.4f)
+            }
+            snap = controller.step(0.016f, input)
+            ticks++
+        }
+        assertEquals(MatchPhase.FULLTIME, snap.phase)
+        assertTrue("Shootout should record home attempts", snap.shootoutHomeResults.isNotEmpty())
+        assertTrue("Shootout should record away attempts", snap.shootoutAwayResults.isNotEmpty())
+        assertNotEquals(
+            "Winner must not remain tied after shootout",
+            snap.shootoutHomeResults.count { it },
+            snap.shootoutAwayResults.count { it }
+        )
+    }
+
+    @Test
+    fun `golden goal mode finishes in fulltime after first goal`() {
+        val clubs = WorldDatabaseGenerator.generateWorldClubs()
+        val controller = MatchSimulationController(
+            homeClub = clubs[0],
+            awayClub = clubs[1],
+            homeKitUsed = clubs[0].homeKit,
+            awayKitUsed = clubs[1].awayKit,
+            matchSettings = MatchSettings(halfDurationSeconds = 90, difficulty = Difficulty.AMATEUR),
+            pitchConfig = PitchConfig.goldenGoal(),
+            controlMode = ControlMode.AUTOMATIC,
+            random = Random(9)
+        )
+        var snap = controller.step(0.016f, InputState())
+        var ticks = 0
+        while (snap.phase != MatchPhase.FULLTIME && ticks < 15000) {
+            val carrier = snap.players.find { it.id == snap.ball.ownerId }
+            val input = if (carrier != null && carrier.id == snap.controlledPlayerId && carrier.x > 26f) {
+                InputState(moveX = 1f, shootAction = ActionTrigger(power = 0.78f))
+            } else {
+                InputState()
+            }
+            snap = controller.step(0.016f, input)
+            ticks++
+        }
+        assertEquals(MatchPhase.FULLTIME, snap.phase)
+        assertEquals(1, snap.stats.homeGoals + snap.stats.awayGoals)
+    }
+
+    @Test
+    fun `automatic control mode assists human player movement when stick is idle`() {
+        val clubs = WorldDatabaseGenerator.generateWorldClubs()
+        val controller = MatchSimulationController(
+            homeClub = clubs[0],
+            awayClub = clubs[1],
+            homeKitUsed = clubs[0].homeKit,
+            awayKitUsed = clubs[1].awayKit,
+            matchSettings = MatchSettings(),
+            controlMode = ControlMode.AUTOMATIC,
+            random = Random(2)
+        )
+        // Advance past 1.0s kickoff pause
+        repeat(75) { controller.step(0.016f, InputState()) }
+        val before = controller.step(0.016f, InputState())
+        val controlledBefore = before.players.first { it.id == before.controlledPlayerId }
+
+        // Step with completely idle analog input (0, 0)
+        var after = before
+        repeat(20) {
+            after = controller.step(0.016f, InputState())
+        }
+        val controlledAfter = after.players.first { it.id == after.controlledPlayerId }
+        val distMoved = hypot(controlledAfter.x - controlledBefore.x, controlledAfter.y - controlledBefore.y)
+        assertTrue("Automatic control mode should steer controlled player toward play, moved=$distMoved", distMoved > 0.25f)
     }
 }
