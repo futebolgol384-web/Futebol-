@@ -3,17 +3,19 @@ name: Criar APK do Futebol VNX
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
-      - name: Baixar código do projeto
+      - name: Baixar projeto
         uses: actions/checkout@v4
 
       - name: Configurar Java
@@ -22,16 +24,12 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Instalar pacotes Android
+      - name: Instalar componentes Android
         run: |
-          yes | sdkmanager --install "platform-tools"
-          yes | sdkmanager --install "platforms;android-36"
-          yes | sdkmanager --install "build-tools;36.0.0"
+          yes | "$ANDROID_HOME/cmdline-tools/16.0/bin/sdkmanager" --licenses
+          "$ANDROID_HOME/cmdline-tools/16.0/bin/sdkmanager" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Preparar chave de assinatura
+      - name: Preparar projeto
         run: |
           chmod +x gradlew
           keytool -genkeypair -v \
@@ -45,10 +43,9 @@ jobs:
             -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Compilar APK
-        run: |
-          ./gradlew :app:assembleDebug --no-daemon
+        run: ./gradlew :app:assembleDebug --no-daemon
 
-      - name: Enviar APK
+      - name: Publicar APK
         uses: actions/upload-artifact@v4
         with:
           name: VNX-Soccer-APK
