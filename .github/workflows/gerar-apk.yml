@@ -29,7 +29,7 @@ jobs:
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           chmod +x gradlew
           keytool -genkeypair -noprompt \
-            -keystore app/debug.keystore \
+            -keystore debug.keystore \
             -storepass android \
             -alias androiddebugkey \
             -keypass android \
