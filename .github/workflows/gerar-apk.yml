@@ -28,7 +28,15 @@ jobs:
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           chmod +x gradlew
-          base64 -d debug.keystore.base64 > debug.keystore
+          keytool -genkeypair -noprompt \
+            -keystore app/debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Compilar APK
         run: ./gradlew :app:assembleDebug --no-daemon
